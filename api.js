@@ -77,8 +77,18 @@
         await q(sb.rpc('unpick', args));
       },
 
-      async saveDayCap(day, maxOff, note) { await q(sb.from('day_caps').upsert({ day: day, max_off: maxOff, note: note || null })); },
-      async deleteDayCap(day) { await q(sb.from('day_caps').delete().eq('day', day)); },
+      async listTeams() { return q(sb.from('teams').select('*').order('position')); },
+      async addTeam(name, position) { await q(sb.from('teams').insert({ name: name, position: position })); },
+      async renameTeam(oldName, newName) { await q(sb.from('teams').update({ name: newName }).eq('name', oldName)); },
+      async setTeamPosition(name, position) { await q(sb.from('teams').update({ position: position }).eq('name', name)); },
+      async deleteTeam(name) { await q(sb.from('teams').delete().eq('name', name)); },
+      async listTeamCaps() { return q(sb.from('team_default_caps').select('*')); },
+      async saveTeamCap(team, dow, maxOff) { await q(sb.from('team_default_caps').upsert({ team: team, dow: dow, max_off: maxOff })); },
+      async deleteTeamCap(team, dow) { await q(sb.from('team_default_caps').delete().eq('team', team).eq('dow', dow)); },
+
+      // team '' = overall cap for the date, otherwise that team's override
+      async saveDayCap(day, team, maxOff, note) { await q(sb.from('day_caps').upsert({ day: day, team: team || '', max_off: maxOff, note: note || null })); },
+      async deleteDayCap(day, team) { await q(sb.from('day_caps').delete().eq('day', day).eq('team', team || '')); },
       async saveMonthWindow(month, w) {
         await q(sb.from('month_windows').upsert({ month: month, opens_at: w.opens_at || null, closes_at: w.closes_at || null, locked: !!w.locked }));
       },
@@ -86,7 +96,7 @@
 
       subscribe(cb) {
         var ch = sb.channel('days-off');
-        ['picks', 'day_caps', 'settings', 'month_windows'].forEach(function (t) {
+        ['picks', 'day_caps', 'settings', 'month_windows', 'teams', 'team_default_caps', 'profiles'].forEach(function (t) {
           ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, cb);
         });
         ch.subscribe();

@@ -26,10 +26,7 @@
   /* =========================================================== Overview */
   var ov = { sort: 'name', team: 'all', override: false };
 
-  function teamsOf(list) {
-    var t = {}; list.forEach(function (p) { if (p.team) t[p.team] = 1; });
-    return Object.keys(t).sort();
-  }
+  function teamNames() { return S.teams.map(function (t) { return t.name; }); }
   function overviewData() {
     var picks = new Map(S.picks.map(function (p) { return [p.user_id, p]; }));
     var all = S.profiles.filter(function (p) { return p.active && (p.role === 'agent' || picks.has(p.id)); });
@@ -69,7 +66,7 @@
           : h('p', { class: 'muted', text: total ? 'Everyone has picked a day for ' + CS.monthName(S.month) + '.' : 'No active agents yet.' })));
 
     // toolbar
-    var teams = teamsOf(d.all), hasNone = d.all.some(function (p) { return !p.team; });
+    var teams = teamNames(), hasNone = d.all.some(function (p) { return !p.team; });
     var teamSel = CS.Select({
       label: 'Filter by team', value: ov.team, class: 'w-team',
       options: [{ value: 'all', label: 'All teams' }].concat(teams.map(function (t) { return { value: t, label: t }; }), hasNone ? [{ value: '__none', label: 'No team' }] : []),
@@ -131,71 +128,156 @@
   }
 
   /* =========================================================== Capacity */
-  var capUi = { draft: null, dirty: false };
+  // Scope '' = Total (settings.default_caps / day_caps team ''); otherwise a team name.
+  var capUi = { draft: null, dirty: false, scope: '', drawn: null };
+
+  function scopeCap(day, scope) { return scope === '' ? CS.capFor(day) : CS.teamCapFor(day, scope); }
+  function scopePicks(day, scope) { return scope === '' ? CS.picksOn(day) : CS.picksOnTeam(day, scope); }
+
+  // Reusable per-date capacity editor: Total + one row per team. Used by the Capacity tab and the admin day sheet.
+  CS.capEditor = function (day, o) {
+    o = o || {};
+    var dow = CS.dow(day);
+    var scopes = [{ team: '', label: 'Total' }].concat(S.teams.map(function (t) { return { team: t.name, label: t.name }; }));
+    var states = scopes.map(function (sc) {
+      var row = CS.dayCapRow(day, sc.team);
+      var def = sc.team === '' ? Number((S.settings.default_caps || {})[String(dow)] || 0) : (S.teamCaps.has(sc.team + '|' + dow) ? S.teamCaps.get(sc.team + '|' + dow) : null);
+      var picked = scopePicks(day, sc.team).length;
+      return { sc: sc, had: !!row, row: row, custom: !!row, value: row ? row.max_off : (def == null ? Math.max(picked, 1) : def), orig: row ? row.max_off : null, def: def, picked: picked };
+    });
+    var el = h('div', { class: 'cap-editor' });
+    var note = h('input', { type: 'text', class: 'input', maxlength: 120, placeholder: 'Optional, e.g. Public holiday', value: (states[0].row && states[0].row.note) || '' });
+    var noteField = CS.field('Note for this date', note);
+    function draw() {
+      CS.clear(el);
+      states.forEach(function (st) {
+        var left = h('div', { class: 'cr-name' }, h('strong', { text: st.sc.label }), h('span', { class: 'muted small', text: st.picked + ' picked' }));
+        var mid, btn;
+        if (st.custom) {
+          var stp = CS.Stepper({ value: st.value, min: 0, max: 99, label: st.sc.label + ' limit', onChange: function (v) { st.value = v; } });
+          mid = stp.el; btn = h('button', { type: 'button', class: 'btn ghost sm', text: 'Reset to default', on: { click: function () { st.custom = false; draw(); } } });
+        } else {
+          mid = h('span', { class: 'cr-val', text: 'Default: ' + (st.def == null ? 'no limit' : st.def) });
+          btn = h('button', { type: 'button', class: 'btn ghost sm', text: 'Override', on: { click: function () { st.custom = true; draw(); } } });
+        }
+        el.appendChild(h('div', { class: 'cap-row' }, left, mid, btn));
+      });
+      noteField.hidden = !states[0].custom;
+      el.appendChild(noteField);
+      if (o.inlineSave) {
+        var sb = h('button', { type: 'button', class: 'btn primary', text: 'Save capacity' });
+        sb.addEventListener('click', function () { act(sb, function () { return api.save(); }, 'Capacity saved for ' + CS.fmtShort(day) + '.').then(function (ok) { if (ok && o.onSaved) o.onSaved(); }); });
+        el.appendChild(h('div', { class: 'row gap', style: 'justify-content:flex-end;margin-top:8px' }, sb));
+      }
+    }
+    var api = {
+      el: el,
+      // Validates, then upserts/deletes only the day_caps rows that changed. Throws with a readable message.
+      save: async function () {
+        states.forEach(function (st) {
+          if (st.custom && st.value < st.picked) throw new Error(st.sc.label + ': ' + st.picked + ' already picked, so the limit cannot go below that.');
+        });
+        for (var k = 0; k < states.length; k++) {
+          var st = states[k], isTotal = st.sc.team === '', nt = note.value.trim();
+          if (st.custom) {
+            var noteChanged = isTotal && nt !== ((st.row && st.row.note) || '');
+            if (!st.had || st.value !== st.orig || noteChanged) await S.api.saveDayCap(day, st.sc.team, st.value, isTotal ? nt : null);
+          } else if (st.had) await S.api.deleteDayCap(day, st.sc.team);
+        }
+        await CS.reloadAll();
+        return true;
+      }
+    };
+    draw();
+    return api;
+  };
 
   function renderCapacity() {
     if (CS.isLoading()) { mount('capacity', [skeleton(3), skeleton(8)]); return; }
+    var scope = capUi.scope;
+    if (scope && !S.teams.some(function (t) { return t.name === scope; })) scope = capUi.scope = '';
+    if (capUi.drawn !== scope) { capUi.dirty = false; capUi.drawn = scope; }
     if (!capUi.dirty || !capUi.draft) {
       capUi.draft = {};
-      for (var i = 0; i < 7; i++) capUi.draft[i] = Number((S.settings.default_caps || {})[String(i)] || 0);
+      for (var i = 0; i < 7; i++) {
+        capUi.draft[i] = scope === '' ? Number((S.settings.default_caps || {})[String(i)] || 0) : (S.teamCaps.has(scope + '|' + i) ? S.teamCaps.get(scope + '|' + i) : null);
+      }
       capUi.dirty = false;
     }
+    var label = scope === '' ? 'Total' : scope;
+
+    var chips = h('div', { class: 'scopes', role: 'group', 'aria-label': 'Capacity scope' },
+      [{ v: '', l: 'Total' }].concat(S.teams.map(function (t) { return { v: t.name, l: t.name }; })).map(function (s) {
+        return h('button', { type: 'button', class: 'scope-chip', 'aria-pressed': String(s.v === scope), text: s.l, on: { click: function () { capUi.scope = s.v; renderCapacity(); } } });
+      }));
+
     var save = h('button', { type: 'button', class: 'btn primary', text: 'Save defaults', disabled: !capUi.dirty });
     var reset = h('button', { type: 'button', class: 'btn ghost', text: 'Discard', hidden: !capUi.dirty, on: { click: function () { capUi.dirty = false; renderCapacity(); } } });
+    var touch = function () { capUi.dirty = true; save.disabled = false; reset.hidden = false; };
     var steppers = CS.weekdayOrder().map(function (d) {
-      var st = CS.Stepper({ value: capUi.draft[d], min: 0, max: 99, label: CS.DAY_LONG[d] + ' limit', onChange: function (v) {
-        capUi.draft[d] = v; capUi.dirty = true; save.disabled = false; reset.hidden = false;
-      } });
-      return h('div', { class: 'wd' }, h('span', { class: 'wd-name', text: CS.DAY_SHORT[d] }), st.el);
+      var st = CS.Stepper({ value: capUi.draft[d] == null ? 0 : capUi.draft[d], min: 0, max: 99, label: label + ' limit on ' + CS.DAY_LONG[d], onChange: function (v) { capUi.draft[d] = v; touch(); } });
+      var kids = [h('span', { class: 'wd-name', text: CS.DAY_SHORT[d] }), st.el];
+      if (scope !== '') {
+        st.setDisabled(capUi.draft[d] == null);
+        kids.push(CS.Check({ label: 'No limit', checked: capUi.draft[d] == null, onChange: function (on) { capUi.draft[d] = on ? null : st.get(); st.setDisabled(on); touch(); } }).el);
+      }
+      return h('div', { class: 'wd' }, kids);
     });
     save.addEventListener('click', function () {
-      // block lowering a weekday default below what is already picked on a date that follows it
-      var bad = CS.monthDays(S.month).filter(function (day) { return !S.dayCaps.has(day) && CS.picksOn(day).length > capUi.draft[CS.dow(day)]; });
-      if (bad.length) { CS.toast(CS.fmtShort(bad[0]) + ' already has ' + CS.picksOn(bad[0]).length + ' picked, more than the new limit of ' + capUi.draft[CS.dow(bad[0])] + '.', 'error'); return; }
+      // block lowering a default below what is already picked on a date that follows it (visible month only)
+      var bad = CS.monthDays(S.month).filter(function (day) {
+        var lim = capUi.draft[CS.dow(day)];
+        return !CS.dayCapRow(day, scope) && lim != null && scopePicks(day, scope).length > lim;
+      });
+      if (bad.length) { CS.toast(CS.fmtShort(bad[0]) + ' already has ' + scopePicks(bad[0], scope).length + ' picked, more than the new limit of ' + capUi.draft[CS.dow(bad[0])] + '.', 'error'); return; }
       act(save, async function () {
-        var caps = {}; for (var d = 0; d < 7; d++) caps[String(d)] = capUi.draft[d];
-        await S.api.saveSettings({ default_caps: caps }); capUi.dirty = false; await CS.reloadAll();
-      }, 'Weekday defaults saved.');
+        if (scope === '') {
+          var caps = {}; for (var d = 0; d < 7; d++) caps[String(d)] = capUi.draft[d];
+          await S.api.saveSettings({ default_caps: caps });
+        } else {
+          for (var w = 0; w < 7; w++) {
+            var key = scope + '|' + w, v = capUi.draft[w];
+            if (v == null) { if (S.teamCaps.has(key)) await S.api.deleteTeamCap(scope, w); }
+            else if (S.teamCaps.get(key) !== v) await S.api.saveTeamCap(scope, w, v);
+          }
+        }
+        capUi.dirty = false; await CS.reloadAll();
+      }, label + ' weekday defaults saved.');
     });
     var defaults = h('section', { class: 'card pad' },
-      cardHead('Weekday defaults', 'Maximum agents off per weekday. 0 blocks the weekday. Individual dates can override this below.', h('div', { class: 'row gap' }, reset, save)),
+      h('div', { class: 'stack' },
+        h('div', null, h('p', { class: 'eyebrow', text: 'Scope' }), chips),
+        cardHead(label + ' weekday defaults', scope === '' ? 'Maximum agents off per weekday across the whole team. 0 blocks the weekday.' : 'Maximum agents from ' + scope + ' off per weekday. "No limit" means only the total applies.', h('div', { class: 'row gap' }, reset, save))),
       h('div', { class: 'wd-grid' }, steppers));
 
-    // month grid of per-date overrides
+    // month grid for the selected scope
     var first = S.month, lead = (CS.dow(first) - CS.WEEK_START + 7) % 7, today = CS.today();
-    var grid = h('div', { class: 'cal-grid cap-grid', role: 'group', 'aria-label': 'Capacity by date, ' + CS.monthTitle(first) });
+    var grid = h('div', { class: 'cal-grid cap-grid', role: 'group', 'aria-label': label + ' capacity by date, ' + CS.monthTitle(first) });
     for (var k = 0; k < lead; k++) grid.appendChild(h('span', { class: 'day is-other', 'aria-hidden': 'true' }));
     CS.monthDays(first).forEach(function (day) {
-      var o = S.dayCaps.get(day), cap = CS.capFor(day), n = CS.picksOn(day).length;
-      var b = h('button', { type: 'button', class: 'day cap-day' + (o ? ' is-override' : '') + (cap === 0 ? ' is-blocked' : '') + (day === today ? ' is-today' : ''), 'aria-label': CS.fmtLong(day) + ', limit ' + cap + ', ' + n + ' picked' + (o ? ', custom limit' : ', default limit'), on: { click: function () { editDayCap(day); } } },
-        h('span', { class: 'd-top' }, h('span', { class: 'd-num', text: CS.parse(day).d }), h('span', { class: 'd-cap', text: n + '/' + cap })),
-        h('span', { class: 'cap-big', text: cap === 0 ? 'Blocked' : cap }),
+      var o = CS.dayCapRow(day, scope), cap = scopeCap(day, scope), n = scopePicks(day, scope).length;
+      var b = h('button', { type: 'button', class: 'day cap-day' + (o ? ' is-override' : '') + (cap === 0 ? ' is-blocked' : '') + (day === today ? ' is-today' : ''),
+        'aria-label': CS.fmtLong(day) + ', ' + label + ' limit ' + (cap == null ? 'none' : cap) + ', ' + n + ' picked' + (o ? ', custom limit' : ', default limit'), on: { click: function () { editDayCap(day); } } },
+        h('span', { class: 'd-top' }, h('span', { class: 'd-num', text: CS.parse(day).d }), h('span', { class: 'd-cap', text: cap == null ? String(n) : n + '/' + cap })),
+        h('span', { class: 'cap-big', text: cap === 0 ? 'Blocked' : cap == null ? '∞' : cap }),
         h('span', { class: 'd-foot' }, h('span', { class: 'd-tag' }, o ? [CS.icon('spark', 12), h('span', { text: 'Custom' })] : null), h('span', { class: 'd-bar' }, h('i', { style: '--p:' + (cap ? Math.min(1, n / cap) : 0) }))));
       grid.appendChild(b);
     });
     var cal = h('section', { class: 'card cal' },
-      h('div', { class: 'cal-head' }, h('h3', { text: 'Limits for ' + CS.monthTitle(first) }), h('p', { class: 'muted small', text: 'Click a date to set a custom limit. Custom dates are marked.' })),
+      h('div', { class: 'cal-head' }, h('h3', { text: label + ' limits for ' + CS.monthTitle(first) }), h('p', { class: 'muted small', text: 'Click a date to edit the total and every team at once. Custom dates are marked.' })),
       h('div', { class: 'cal-dow', 'aria-hidden': 'true' }, CS.weekdayOrder().map(function (d) { return h('span', { text: CS.DAY_SHORT[d] }); })), grid);
     mount('capacity', [defaults, cal]);
   }
 
   function editDayCap(day) {
-    var o = S.dayCaps.get(day), picked = CS.picksOn(day).length, def = Number(((S.settings.default_caps || {})[String(CS.dow(day))]) || 0);
-    var st = CS.Stepper({ value: o ? o.max_off : CS.capFor(day), min: 0, max: 99, label: 'Maximum agents off' });
-    var note = h('input', { type: 'text', class: 'input', maxlength: 120, placeholder: 'Optional, e.g. Public holiday', value: o && o.note || '' });
-    var warn = h('p', { class: 'form-error', role: 'alert' });
-    var body = h('div', { class: 'stack' },
-      h('p', { class: 'muted', text: picked + ' agent' + (picked === 1 ? '' : 's') + ' off on this date. Weekday default is ' + def + '. A limit of 0 blocks the date.' }),
-      CS.field('Maximum agents off', st.el), CS.field('Note', note), warn);
-    var actions = [{ label: 'Cancel', kind: 'ghost' }];
-    if (o) actions.push({ label: 'Reset to default', kind: 'ghost', onClick: async function () {
-      try { await S.api.deleteDayCap(day); await CS.reloadAll(); CS.toast(CS.fmtShort(day) + ' reset to default.', 'success'); } catch (e) { CS.toast(e.message, 'error'); return false; }
-    } });
-    actions.push({ label: 'Save', kind: 'primary', onClick: async function () {
-      if (st.get() < picked) { warn.textContent = 'Already ' + picked + ' picked. The limit cannot go below that.'; CS.shake(warn); return false; }
-      try { await S.api.saveDayCap(day, st.get(), note.value.trim()); await CS.reloadAll(); CS.toast(CS.fmtShort(day) + ' limit saved.', 'success'); } catch (e) { CS.toast(e.message, 'error'); return false; }
-    } });
-    CS.modal({ title: CS.fmtLong(day), body: body, actions: actions });
+    var ed = CS.capEditor(day);
+    CS.modal({
+      title: CS.fmtLong(day), wide: true,
+      body: h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'Set how many agents can be off on this date. A total of 0 blocks the date. Teams with no override follow their weekday default.' }), ed.el),
+      actions: [{ label: 'Cancel', kind: 'ghost' }, { label: 'Save', kind: 'primary', onClick: async function () {
+        try { await ed.save(); CS.toast(CS.fmtShort(day) + ' capacity saved.', 'success'); } catch (e) { CS.toast(e.message, 'error'); return false; }
+      } }]
+    });
   }
 
   /* =========================================================== Agents */
@@ -227,7 +309,44 @@
         h('span', { class: 'cell-actions' }, ib('edit', 'Edit ' + p.full_name, function () { agentForm(p); }), ib('key', 'Reset password for ' + p.full_name, function () { resetPassword(p); }),
           ib('trash', 'Delete ' + p.full_name, function () { removeAgent(p); }, self))));
     });
-    mount('agents', [toolbar, table]);
+    mount('agents', [teamsCard(), toolbar, table]);
+  }
+
+  function teamsCard() {
+    var members = function (n) { return S.profiles.filter(function (p) { return p.team === n; }).length; };
+    var refresh = async function () { await CS.loadMeta(); CS.loadMonth(); renderAgents(); };
+    var list = h('div', { class: 'team-list' });
+    if (!S.teams.length) list.appendChild(h('p', { class: 'muted small', text: 'No teams yet. Add one below, then assign agents to it.' }));
+    S.teams.forEach(function (t, idx) {
+      var inp = h('input', { type: 'text', class: 'input', value: t.name, 'aria-label': 'Team name', maxlength: 40 });
+      inp.addEventListener('change', async function () {
+        var nv = inp.value.trim();
+        if (!nv || nv === t.name) { inp.value = t.name; return; }
+        if (S.teams.some(function (x) { return x.name.toLowerCase() === nv.toLowerCase(); })) { CS.toast('A team called ' + nv + ' already exists.', 'error'); inp.value = t.name; return; }
+        try { await S.api.renameTeam(t.name, nv); CS.toast('Renamed to ' + nv + '.', 'success'); await refresh(); } catch (e) { CS.toast(e.message, 'error'); inp.value = t.name; }
+      });
+      var move = async function (dir) {
+        var order = S.teams.slice(), j = idx + dir; if (j < 0 || j >= order.length) return;
+        var tmp = order[idx]; order[idx] = order[j]; order[j] = tmp;
+        try { for (var k = 0; k < order.length; k++) if (order[k].position !== k) await S.api.setTeamPosition(order[k].name, k); await refresh(); } catch (e) { CS.toast(e.message, 'error'); }
+      };
+      var ib = function (icon, lbl, fn, dis) { return h('button', { type: 'button', class: 'icon-btn', 'aria-label': lbl, title: lbl, disabled: !!dis, on: { click: fn } }, CS.icon(icon, 16)); };
+      list.appendChild(h('div', { class: 'team-row' }, inp, h('span', { class: 'muted small', text: members(t.name) + ' member' + (members(t.name) === 1 ? '' : 's') }),
+        h('div', { class: 'row' }, ib('chevD', 'Move ' + t.name + ' up', function () { move(-1); }, idx === 0), ib('chevD', 'Move ' + t.name + ' down', function () { move(1); }, idx === S.teams.length - 1), ib('trash', 'Delete ' + t.name, async function () {
+          if (!(await CS.confirm('Delete team ' + t.name + '?', members(t.name) + ' agent(s) will have no team, and the team\'s capacity rules are removed.', 'Delete', 'danger'))) return;
+          try { await S.api.deleteTeam(t.name); CS.toast(t.name + ' was deleted.', 'success'); await refresh(); } catch (e) { CS.toast(e.message, 'error'); }
+        }))));
+    });
+    // "up" arrow = rotated chevron
+    list.querySelectorAll('.team-row .row .icon-btn:nth-child(1) .icon').forEach(function (s) { s.style.transform = 'rotate(180deg)'; });
+    var add = h('input', { type: 'text', class: 'input', placeholder: 'New team name', 'aria-label': 'New team name', maxlength: 40 });
+    var addBtn = h('button', { type: 'button', class: 'btn ghost', on: { click: function (e) {
+      var nv = add.value.trim(); if (!nv) return;
+      if (S.teams.some(function (x) { return x.name.toLowerCase() === nv.toLowerCase(); })) { CS.toast('A team called ' + nv + ' already exists.', 'error'); return; }
+      act(e.currentTarget, async function () { await S.api.addTeam(nv, S.teams.length); add.value = ''; await refresh(); }, nv + ' added.');
+    } } }, CS.icon('plus', 16), 'Add team');
+    add.addEventListener('keydown', function (e) { if (e.key === 'Enter') addBtn.click(); });
+    return h('section', { class: 'card pad' }, cardHead('Teams', 'Agents belong to one team. Capacity can be limited per team in the Capacity tab.'), list, h('div', { class: 'team-add' }, add, addBtn));
   }
 
   function passwordRow(input) {
@@ -239,13 +358,12 @@
   function agentForm(p) {
     var name = h('input', { type: 'text', class: 'input', value: p ? p.full_name : '', autocomplete: 'off' });
     var email = h('input', { type: 'email', class: 'input', value: p ? p.email : '', autocomplete: 'off' });
-    var team = h('input', { type: 'text', class: 'input', value: p && p.team || '', placeholder: 'e.g. Support', autocomplete: 'off' });
+    var team = CS.Select({ label: 'Team', value: p && p.team || '', options: [{ value: '', label: 'No team' }].concat(S.teams.map(function (t) { return { value: t.name, label: t.name }; })) });
     var role = CS.Select({ label: 'Role', value: p ? p.role : 'agent', options: [{ value: 'agent', label: 'Agent' }, { value: 'admin', label: 'Admin' }] });
     var pw = h('input', { type: 'password', class: 'input grow', placeholder: p ? 'Leave blank to keep' : 'Temporary password', autocomplete: 'new-password' });
-    var teams = teamsOf(S.profiles);
     var body = h('div', { class: 'stack' },
       CS.field('Full name', name), CS.field('Email', email),
-      CS.field('Team', team), teams.length ? h('div', { class: 'chips' }, teams.map(function (t) { return h('button', { type: 'button', class: 'chip btnchip', text: t, on: { click: function () { team.value = t; } } }); })) : null,
+      CS.field('Team', team.el),
       CS.field('Role', role.el), h('div', { class: 'field' }, h('span', { class: 'field-label', text: p ? 'New password (optional)' : 'Temporary password' }), passwordRow(pw),
         h('span', { class: 'field-hint', text: p ? 'Share it with the agent. They can change it from the account menu.' : 'Min 8 characters. Share it with the agent. They can change it later.' })));
     CS.modal({
@@ -256,13 +374,13 @@
         if ((!p && pw.value.length < 8) || (p && pw.value && pw.value.length < 8)) { CS.toast('Password must be at least 8 characters.', 'error'); return false; }
         try {
           if (p) {
-            var b = { action: 'update', id: p.id, full_name: name.value.trim(), email: email.value.trim(), role: role.get(), team: team.value.trim() || null };
+            var b = { action: 'update', id: p.id, full_name: name.value.trim(), email: email.value.trim(), role: role.get(), team: team.get() || null };
             if (pw.value) b.password = pw.value;
             await S.api.adminUsers(b);
           } else {
-            await S.api.adminUsers({ action: 'create', email: email.value.trim(), password: pw.value, full_name: name.value.trim(), role: role.get(), team: team.value.trim() || null });
+            await S.api.adminUsers({ action: 'create', email: email.value.trim(), password: pw.value, full_name: name.value.trim(), role: role.get(), team: team.get() || null });
           }
-          await CS.loadProfiles(); renderAgents();
+          await CS.loadMeta(); renderAgents();
           CS.toast(p ? 'Changes saved.' : name.value.trim() + ' was added.', 'success');
         } catch (e) { CS.toast(e.message, 'error'); return false; }
       } }]
@@ -282,7 +400,7 @@
 
   async function removeAgent(p) {
     if (!(await CS.confirm('Delete ' + p.full_name + '?', 'This removes their account and their day-off picks. Deactivating keeps history instead.', 'Delete', 'danger'))) return;
-    try { await S.api.adminUsers({ action: 'delete', id: p.id }); await CS.loadProfiles(); renderAgents(); CS.loadMonth(); CS.toast(p.full_name + ' was deleted.', 'success'); }
+    try { await S.api.adminUsers({ action: 'delete', id: p.id }); await CS.loadMeta(); renderAgents(); CS.loadMonth(); CS.toast(p.full_name + ' was deleted.', 'success'); }
     catch (e) { CS.toast(e.message, 'error'); }
   }
 

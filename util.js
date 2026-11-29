@@ -7,7 +7,7 @@
 
   // Shared app state (populated by app.js; declared here so every module sees the same object).
   CS.state = {
-    api: null, me: null, settings: null, profiles: [], profMap: new Map(),
+    api: null, me: null, settings: null, profiles: [], profMap: new Map(), teams: [], teamCaps: new Map(),
     month: null, dataMonth: null, picks: [], byDay: new Map(), dayCaps: new Map(), monthRow: null, status: null,
     view: 'calendar', tok: 0, unsub: null, ready: false
   };

@@ -6,16 +6,22 @@
 
   /* ---------- Per-day state ---------- */
   function info(day, today, w, my) {
-    var cap = CS.capFor(day), picks = CS.picksOn(day), n = picks.length, note = (S.dayCaps.get(day) || {}).note || '';
-    var open = !!(w && w.open), past = day < today, state, reason = '';
+    var cap = CS.capFor(day), picks = CS.picksOn(day), n = picks.length, note = (CS.dayCapRow(day, '') || {}).note || '';
+    var tm = (S.me && S.me.team) || '', tcap = tm ? CS.teamCapFor(day, tm) : null, tn = tm ? CS.picksOnTeam(day, tm).length : 0;
+    var open = !!(w && w.open), past = day < today, state, reason = '', fullLabel = 'Full';
     if (my && my.day === day) state = 'mine';
     else if (cap === 0) { state = 'blocked'; reason = 'This date is blocked' + (note ? ': ' + note : '.'); }
     else if (n >= cap) { state = 'full'; reason = 'This date is full.'; }
+    else if (tcap != null && tn >= tcap) { state = 'full'; fullLabel = 'Full for ' + tm; reason = 'That date is full for the ' + tm + ' team.'; }
     else if (past) { state = 'dim'; reason = 'This date has passed.'; }
     else if (!open) { state = 'dim'; reason = w ? (w.kind === 'soon' ? 'Picking is not open yet.' : w.kind === 'locked' ? 'Picking is locked for this month.' : 'Picking is closed for this month.') : 'Loading'; }
     else if (my && !(S.settings && S.settings.allow_change)) { state = 'dim'; reason = 'Your pick is locked in. Ask your team lead to change it.'; }
     else state = 'available';
-    return { day: day, cap: cap, picks: picks, n: n, note: note, state: state, reason: reason };
+    // team caps worth showing: the agent's own team, or every team that has a cap for admins
+    var teams = (CS.isAdmin() ? S.teams.map(function (t) { return t.name; }) : tm ? [tm] : []).map(function (t) {
+      return { team: t, cap: CS.teamCapFor(day, t), n: CS.picksOnTeam(day, t).length };
+    }).filter(function (t) { return t.cap != null; });
+    return { day: day, cap: cap, picks: picks, n: n, note: note, state: state, reason: reason, fullLabel: fullLabel, teams: teams };
   }
   var STATE_WORD = { available: 'available', mine: 'your day off', full: 'full', blocked: 'blocked', dim: 'not available' };
 
@@ -33,9 +39,10 @@
       c.cap = h('span', { class: 'd-cap' });
       c.av = h('span', { class: 'd-av' });
       c.tag = h('span', { class: 'd-tag' });
+      c.team = h('span', { class: 'd-team' });
       c.fill = h('i');
       c.el.append(h('span', { class: 'd-top' }, c.num, c.cap));
-      if (inMonth) c.el.append(c.av, h('span', { class: 'd-foot' }, c.tag, h('span', { class: 'd-bar' }, c.fill)));
+      if (inMonth) c.el.append(c.av, c.team, h('span', { class: 'd-foot' }, c.tag, h('span', { class: 'd-bar' }, c.fill)));
       cells.push(c); grid.appendChild(c.el);
     }
     var old = gridEl;
@@ -65,10 +72,11 @@
       if (loading) { el.className = 'day is-skel' + (c.day === today ? ' is-today' : ''); el.setAttribute('aria-label', CS.fmtLong(c.day) + ', loading'); el.setAttribute('aria-disabled', 'true'); return; }
       var i = info(c.day, today, w, my);
       c.info = i;
-      var sig = [i.state, i.n, i.cap, names ? i.picks.map(function (p) { return p.user_id; }).join() : ''].join('|');
+      var tsig = i.teams.map(function (t) { return t.team + t.n + '/' + t.cap; }).join();
+      var sig = [i.state, i.n, i.cap, i.fullLabel, tsig, names ? i.picks.map(function (p) { return p.user_id; }).join() : ''].join('|');
       el.className = 'day is-' + i.state + (c.day === today ? ' is-today' : '') + (i.n ? ' has-picks' : '');
       el.setAttribute('aria-disabled', i.state === 'available' || i.state === 'mine' || i.n ? 'false' : 'true');
-      el.setAttribute('aria-label', CS.fmtLong(c.day) + (c.day === today ? ' (today)' : '') + ', ' + (i.cap === 0 ? 'blocked' : i.n + ' of ' + i.cap + ' taken') + ', ' + STATE_WORD[i.state]);
+      el.setAttribute('aria-label', CS.fmtLong(c.day) + (c.day === today ? ' (today)' : '') + ', ' + (i.cap === 0 ? 'blocked' : i.n + ' of ' + i.cap + ' taken') + i.teams.map(function (t) { return ', ' + t.team + ' team ' + t.n + ' of ' + t.cap; }).join('') + ', ' + (i.state === 'full' ? i.fullLabel.toLowerCase() : STATE_WORD[i.state]));
       if (sig === c.sig) return;
       c.sig = sig;
       c.cap.textContent = i.cap === 0 ? '' : i.n + '/' + i.cap;
@@ -78,9 +86,11 @@
         i.picks.slice(0, 3).forEach(function (p) { c.av.appendChild(CS.avatar(CS.nameOf(p.user_id), p.user_id, 'xs')); });
         if (i.picks.length > 3) c.av.appendChild(h('span', { class: 'av xs more', text: '+' + (i.picks.length - 3) }));
       }
+      CS.clear(c.team);
+      i.teams.forEach(function (t) { c.team.appendChild(h('span', { class: 'tchip' + (t.n >= t.cap ? ' is-full' : ''), text: t.team + ' ' + t.n + '/' + t.cap })); });
       CS.clear(c.tag);
       if (i.state === 'mine') c.tag.append(CS.icon('check', 12), h('span', { text: 'Your day' }));
-      else if (i.state === 'full') c.tag.append(h('span', { text: 'Full' }));
+      else if (i.state === 'full') c.tag.append(h('span', { text: i.fullLabel }));
       else if (i.state === 'blocked') c.tag.append(CS.icon('ban', 12), h('span', { text: 'Blocked' }));
       if (popDay === c.day && i.state === 'mine') {
         popDay = null; el.classList.add('pop');
@@ -133,7 +143,8 @@
       else if (w && w.kind === 'soon') { title = 'Picking opens ' + CS.fmtDayInTz(S.status.opens_at, CS.tz()); sub = 'You will be able to pick 1 day off for ' + mname + ' then.'; }
       else { title = 'No day off picked for ' + mname; sub = w && w.kind === 'locked' ? 'Picking is locked. Ask your team lead.' : 'Picking is closed for this month.'; }
     }
-    summaryEl.append(tile, h('div', { class: 'grow' }, h('p', { class: 'eyebrow', text: 'Your day off' }), h('h2', { class: 'sum-title', text: title }), h('p', { class: 'muted', text: sub })), actions);
+    summaryEl.append(tile, h('div', { class: 'grow' }, h('p', { class: 'eyebrow', text: 'Your day off' }), h('h2', { class: 'sum-title', text: title }), h('p', { class: 'muted', text: sub })));
+    if (actions) summaryEl.append(actions);
     if (my && S.me) summaryEl.classList.add('has-pick'); else summaryEl.classList.remove('has-pick');
   }
 
@@ -149,9 +160,10 @@
     var i = c.info, names = CS.canSeeNames(), my = CS.myPick(), moving = my && my.day !== day;
     var body = h('div', { class: 'stack' });
     body.append(h('div', { class: 'sheet-meta' },
-      h('span', { class: 'chip ' + (i.state === 'available' ? 'accent' : i.state === 'mine' ? 'accent solid' : ''), text: i.state === 'mine' ? 'Your day off' : i.state === 'available' ? 'Available' : i.state === 'full' ? 'Full' : i.state === 'blocked' ? 'Blocked' : 'Not available' }),
+      h('span', { class: 'chip ' + (i.state === 'available' ? 'accent' : i.state === 'mine' ? 'accent solid' : ''), text: i.state === 'mine' ? 'Your day off' : i.state === 'available' ? 'Available' : i.state === 'full' ? i.fullLabel : i.state === 'blocked' ? 'Blocked' : 'Not available' }),
       i.cap ? h('span', { class: 'muted', text: i.n + ' of ' + i.cap + ' taken' }) : null));
     if (i.cap) body.append(h('div', { class: 'd-bar big' }, h('i', { style: '--p:' + Math.min(1, i.n / i.cap) })));
+    if (i.teams.length) body.append(h('div', { class: 'chips' }, i.teams.map(function (t) { return h('span', { class: 'tchip' + (t.n >= t.cap ? ' is-full' : ''), text: t.team + ' ' + t.n + ' / ' + t.cap }); })));
     if (i.note) body.append(h('p', { class: 'note', text: i.note }));
     if (i.picks.length) {
       body.append(h('div', null, h('p', { class: 'eyebrow', text: i.n === 1 ? 'Already off' : 'Already off (' + i.n + ')' }),
@@ -165,7 +177,13 @@
     var actions = [{ label: 'Close', kind: 'ghost' }];
     if (i.state === 'available') actions = [{ label: 'Not now', kind: 'ghost' }, { label: moving ? 'Move my day off here' : 'Take this day off', kind: 'primary', onClick: function () { doPick(day); } }];
     else if (i.state === 'mine' && S.settings.allow_change && CS.windowInfo() && CS.windowInfo().open) actions = [{ label: 'Close', kind: 'ghost' }, { label: 'Cancel my day off', kind: 'danger', onClick: function () { doUnpick(); } }];
-    CS.modal({
+    var m;
+    if (CS.isAdmin()) { // admins can change this date's capacity right from the sheet
+      var ed = CS.capEditor(day, { inlineSave: true, onSaved: function () { m.close(); } });
+      body.append(h('hr', { class: 'sheet-sep' }), h('div', null, h('p', { class: 'eyebrow', text: 'Capacity for this date' }), ed.el));
+    }
+    m = CS.modal({
+      wide: CS.isAdmin(),
       title: i.state === 'available' ? (moving ? 'Move your day off to ' : 'Take ') + CS.fmtShort(day) + (moving ? '?' : ' as your day off?') : CS.fmtLong(day),
       body: body, actions: actions, onClose: function () { var el = cells.find(function (x) { return x.day === day; }); if (el) el.el.focus(); }
     });
@@ -213,7 +231,7 @@
       var b = e.target.closest('.day'); if (!b || b.disabled) return;
       var c = cells[+b.dataset.i]; if (!c || !c.inMonth || !c.info) return;
       setRoving(+b.dataset.i);
-      if (c.info.state !== 'dim' || c.info.n) openDay(c.day);
+      if (CS.isAdmin() || c.info.state !== 'dim' || c.info.n) openDay(c.day);
     });
     wrapEl.addEventListener('keydown', onGridKey);
   }

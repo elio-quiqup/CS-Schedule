@@ -15,10 +15,20 @@
   CS.tz = function () { return (S.settings && S.settings.timezone) || 'Asia/Beirut'; };
   CS.today = function () { return CS.todayIn(CS.tz()); };
   CS.canSeeNames = function () { return CS.isAdmin() || !!(S.settings && S.settings.show_names); };
+  CS.dayCapRow = function (day, team) { return S.dayCaps.get(day + '|' + (team || '')) || null; };
+  CS.teamCapFor = function (day, team) { // null = no limit for that team on that date
+    var o = CS.dayCapRow(day, team);
+    if (o) return o.max_off;
+    var k = team + '|' + CS.dow(day);
+    return S.teamCaps.has(k) ? S.teamCaps.get(k) : null;
+  };
+  CS.picksOnTeam = function (day, team) {
+    return CS.picksOn(day).filter(function (p) { var pr = S.profMap.get(p.user_id); return pr && pr.team === team; });
+  };
   CS.nameOf = function (id) { var p = S.profMap.get(id); return p ? p.full_name || p.email : 'Unknown'; };
   CS.isLoading = function () { return !S.ready || S.dataMonth !== S.month; };
   CS.capFor = function (day) {
-    var o = S.dayCaps.get(day);
+    var o = CS.dayCapRow(day, '');
     if (o) return o.max_off;
     var caps = (S.settings && S.settings.default_caps) || {};
     var v = caps[String(CS.dow(day))];
@@ -45,20 +55,28 @@
     try {
       var d = await S.api.getMonth(m);
       if (tok !== S.tok) return;
-      S.picks = d.picks; S.dayCaps = new Map(d.dayCaps.map(function (r) { return [r.day, r]; }));
+      S.picks = d.picks; S.dayCaps = new Map(d.dayCaps.map(function (r) { return [r.day + '|' + (r.team || ''), r]; }));
       S.monthRow = d.windowRow; S.status = d.status; S.dataMonth = m;
       CS.reindex();
     } catch (e) { if (tok === S.tok) CS.toast(e.message, 'error'); }
     CS.render();
   };
-  CS.loadProfiles = async function () {
-    S.profiles = await S.api.listProfiles();
-    S.profMap = new Map(S.profiles.map(function (p) { return [p.id, p]; }));
+  // Settings, teams, per-team weekday caps and profiles (all small tables, loaded together).
+  CS.loadMeta = async function () {
+    var r = await Promise.all([
+      S.api.getSettings().catch(function () { return S.settings; }),
+      S.api.listTeams().catch(function () { return S.teams; }),
+      S.api.listTeamCaps().catch(function () { return null; }),
+      S.api.listProfiles().catch(function () { return null; })
+    ]);
+    S.settings = r[0]; S.teams = r[1] || [];
+    if (r[2]) S.teamCaps = new Map(r[2].map(function (x) { return [x.team + '|' + x.dow, x.max_off]; }));
+    if (r[3]) {
+      S.profiles = r[3]; S.profMap = new Map(S.profiles.map(function (x) { return [x.id, x]; }));
+      if (S.me && S.profMap.get(S.me.id)) S.me = S.profMap.get(S.me.id);
+    }
   };
-  CS.reloadAll = async function () {
-    try { S.settings = await S.api.getSettings(); } catch (e) { /* keep old */ }
-    await CS.loadMonth();
-  };
+  CS.reloadAll = async function () { await CS.loadMeta(); await CS.loadMonth(); };
   var scheduleReload = CS.debounce(function () { if (S.me) CS.reloadAll(); }, 300);
 
   CS.setMonth = function (m, dir) {
@@ -219,8 +237,8 @@
     if (!me) { await S.api.signOut(); throw new Error('No profile found for this account. Ask your team lead.'); }
     if (me.active === false) { await S.api.signOut(); throw new Error('This account is inactive. Ask your team lead.'); }
     S.me = me;
-    S.settings = await S.api.getSettings();
-    await CS.loadProfiles().catch(function () {});
+    await CS.loadMeta();
+    if (!S.settings) throw new Error('Could not load settings.');
     var tz = CS.tz(), cur = CS.monthOf(CS.todayIn(tz)), next = CS.addMonths(cur, 1);
     var st = await S.api.getMonthStatus(next).catch(function () { return null; });
     S.month = st && (st.is_open || (st.opens_at && Date.now() >= Date.parse(st.opens_at))) ? next : cur;

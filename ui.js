@@ -11,16 +11,22 @@
     var el = h('div', { class: 'popover' }, content);
     host.appendChild(el);
 
+    // Viewport-aware placement: prefer below the anchor, flip above if it fits better, clamp inside the
+    // viewport, and cap the height (internal scroll) when neither side has room.
     function place() {
-      var r = anchor.getBoundingClientRect();
+      var r = anchor.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, m = 8, gap = 6;
+      el.style.maxHeight = '';
       if (opts.matchWidth) el.style.minWidth = r.width + 'px';
-      var w = el.offsetWidth, ht = el.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
+      var w = el.offsetWidth, ht = el.offsetHeight;
+      var below = vh - r.bottom - gap - m, above = r.top - gap - m;
+      var useBelow = ht <= below || below >= above, avail = useBelow ? below : above;
+      if (ht > avail && ht > vh - 2 * m) { el.style.maxHeight = (vh - 2 * m) + 'px'; ht = el.offsetHeight; } // only scroll if it cannot fit the viewport at all; otherwise it may overlap the anchor
+      var top = useBelow ? r.bottom + gap : r.top - gap - ht;
+      top = Math.max(m, Math.min(top, vh - ht - m));
       var left = opts.align === 'right' ? r.right - w : r.left;
-      left = Math.max(8, Math.min(left, vw - w - 8));
-      var top = r.bottom + 6;
-      if (top + ht > vh - 8 && r.top - ht - 6 > 8) top = r.top - ht - 6;
+      left = Math.max(m, Math.min(left, vw - w - m));
       el.style.left = left + 'px';
-      el.style.top = Math.max(8, top) + 'px';
+      el.style.top = top + 'px';
     }
     place();
     requestAnimationFrame(function () { el.classList.add('in'); });
@@ -34,6 +40,8 @@
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', place);
     window.addEventListener('scroll', onMove, true);
+    var ro = window.ResizeObserver ? new ResizeObserver(place) : null; // content can grow (e.g. 6-week month)
+    if (ro) ro.observe(el);
 
     var closed = false;
     function close() {
@@ -42,6 +50,7 @@
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', onMove, true);
+      if (ro) ro.disconnect();
       el.remove();
       if (active === api) active = null;
       if (opts.onClose) opts.onClose();
@@ -105,12 +114,12 @@
 
   /* ---------- Stepper ---------- */
   CS.Stepper = function (cfg) {
-    var min = cfg.min == null ? 0 : cfg.min, max = cfg.max == null ? 999 : cfg.max, value = cfg.value;
+    var min = cfg.min == null ? 0 : cfg.min, max = cfg.max == null ? 999 : cfg.max, value = cfg.value, off = false;
     var input = h('input', { type: 'text', inputmode: 'numeric', class: 'stepper-input', 'aria-label': cfg.label || 'Value', autocomplete: 'off' });
     var dec = h('button', { type: 'button', class: 'stepper-btn', 'aria-label': 'Decrease' }, CS.icon('minus', 14));
     var inc = h('button', { type: 'button', class: 'stepper-btn', 'aria-label': 'Increase' }, CS.icon('plus', 14));
     var el = h('div', { class: 'stepper ' + (cfg.class || '') }, dec, input, inc);
-    function show() { input.value = cfg.pad ? CS.pad(value) : value; dec.disabled = value <= min; inc.disabled = value >= max; }
+    function show() { input.value = cfg.pad ? CS.pad(value) : value; dec.disabled = off || value <= min; inc.disabled = off || value >= max; input.disabled = off; el.classList.toggle('is-disabled', off); }
     function set(v, emit) {
       v = Math.max(min, Math.min(max, Math.round(Number(v)))); if (isNaN(v)) v = value;
       var changed = v !== value; value = v; show();
@@ -124,7 +133,7 @@
       else if (e.key === 'ArrowDown') { e.preventDefault(); set(value - 1); }
     });
     show();
-    return { el: el, get: function () { return value; }, set: function (v) { set(v, false); }, input: input };
+    return { el: el, get: function () { return value; }, set: function (v) { set(v, false); }, setDisabled: function (b) { off = !!b; show(); }, input: input };
   };
 
   /* ---------- Switch & Checkbox ---------- */
