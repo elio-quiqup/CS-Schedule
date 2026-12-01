@@ -200,7 +200,7 @@
 
   /* ---------- View ---------- */
   function onSel(days) {
-    if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { sel.setMode(false); }); }, clear: function () { sel.clear(); } });
+    if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { sel.clear(); }); }, clear: function () { sel.clear(); }, details: function () { openDay(days[0]); } });
     else CS.selBar.hide();
   }
 
@@ -210,7 +210,7 @@
     bannerEl = h('div', { class: 'banner', role: 'status', hidden: true });
     wrapEl = h('section', { class: 'card cal', 'aria-label': 'Month calendar' });
     g = CS.makeGrid({ label: function (m) { return CS.monthTitle(m) + ' calendar'; }, cellInit: cellInit });
-    sel = CS.isAdmin() ? CS.makeSelection(g, { onChange: onSel, onMode: function () { if (CS.syncSelectToggle) CS.syncSelectToggle(); } }) : null;
+    sel = CS.isAdmin() ? CS.makeSelection(g, { onChange: onSel, onOpen: openDay }) : null;
     var legend = h('ul', { class: 'legend' },
       [['available', 'Available'], ['mine', 'Your pick'], ['full', 'Full'], ['blocked', 'Closed for everyone'], ['dim', 'Past']].map(function (l) {
         return h('li', null, h('span', { class: 'sw ' + l[0] }), l[1]);
@@ -219,7 +219,7 @@
     root.append(summaryEl, wrapEl, legend);
     window.addEventListener('resize', CS.debounce(function () { if (g && avLimit() !== lastAv) { lastAv = avLimit(); updateCells(); } }, 150));
     wrapEl.addEventListener('click', function (e) {
-      if (sel && sel.on) return; // selection mode handles its own clicks
+      if (sel) return; // admins: selection handles clicks; Day details opens the sheet
       var b = e.target.closest('.day'); if (!b || b.disabled || b.dataset.i === undefined) return;
       var c = g.cells[+b.dataset.i]; if (!c || !c.inMonth || !c.info) return;
       g.setRoving(c.i);
@@ -237,9 +237,7 @@
       renderBanner(); renderSummary(); updateCells();
       if (sel) sel.paint();
     },
-    canSelect: function () { return !!sel; },
-    isSelectMode: function () { return !!(sel && sel.on); },
-    setSelectMode: function (on) { if (sel) sel.setMode(on); },
-    reset: function () { if (sel) sel.setMode(false); if (g) g.reset(); root = null; g = null; sel = null; sumKey = ''; CS.clear($('#v-calendar')); }
+    clearSelection: function () { if (sel) sel.clear(); },
+    reset: function () { if (sel) sel.clear(); if (g) g.reset(); root = null; g = null; sel = null; sumKey = ''; CS.clear($('#v-calendar')); }
   });
 })();

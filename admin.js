@@ -280,18 +280,13 @@
     });
     capSel = CS.makeSelection(capG, {
       onChange: function (days) {
-        if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { capSel.setMode(false); }); }, clear: function () { capSel.clear(); } });
+        if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { capSel.clear(); }); }, clear: function () { capSel.clear(); }, details: function () { editDayCap(days[0]); } });
         else CS.selBar.hide();
       },
-      onMode: function () { if (CS.syncSelectToggle) CS.syncSelectToggle(); }
+      onOpen: editDayCap
     });
     capHead = h('div', { class: 'cal-head' });
     capCal = h('section', { class: 'card cal' }, capHead, capG.root);
-    capG.root.addEventListener('click', function (e) {
-      if (capSel.on) return;
-      var b = e.target.closest('.day'); if (!b || b.disabled || b.dataset.i === undefined) return;
-      var c = capG.cells[+b.dataset.i]; if (c && c.inMonth) { capG.setRoving(c.i); editDayCap(c.day); }
-    });
   }
   function paintCap(scope, label) {
     capScope = scope; capLabel = label;
@@ -616,10 +611,8 @@
   CS.registerView('overview', { render: renderOverview });
   CS.registerView('capacity', {
     render: renderCapacity,
-    canSelect: function () { return true; },
-    isSelectMode: function () { return !!(capSel && capSel.on); },
-    setSelectMode: function (on) { if (capSel) capSel.setMode(on); },
-    reset: function () { if (capSel) capSel.setMode(false); capG = capSel = capCal = capHead = null; }
+    clearSelection: function () { if (capSel) capSel.clear(); },
+    reset: function () { if (capSel) capSel.clear(); capG = capSel = capCal = capHead = null; }
   });
   CS.registerView('agents', { render: renderAgents });
   CS.registerView('settings', { render: renderSettings });

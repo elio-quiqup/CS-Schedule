@@ -63,14 +63,15 @@
     return g;
   };
 
-  /* ---------- Multi-date selection (admin) ---------- */
-  // o: { onChange(days[]), onMode(on), canSelect(day) }
+  /* ---------- Multi-date selection (admin; always on) ---------- */
+  // o: { onChange(days[]), onOpen(day) (double-click), canSelect(day) }
   CS.makeSelection = function (g, o) {
-    var s = { on: false, set: new Set() }, drag = null, anchor = null;
+    var s = { set: new Set() }, drag = null, anchor = null, pend = null;
     var can = function (c) { return c && c.inMonth && (!o.canSelect || o.canSelect(c.day)); };
+    g.root.classList.add('select-mode');
 
-    s.toolbar = h('div', { class: 'sel-toolbar', hidden: true },
-      h('span', { class: 'muted small', text: 'Click or drag dates. Shift-click for a range. Click a weekday or the week handle to select a row.' }),
+    s.toolbar = h('div', { class: 'sel-toolbar' },
+      h('span', { class: 'muted small', text: 'Click or drag to select dates. Shift-click for a range. Click a weekday or week handle for a column or row.' }),
       h('span', { class: 'grow' }),
       h('button', { type: 'button', class: 'btn ghost sm', text: 'Select all', on: { click: function () { s.selectAll(); } } }),
       h('button', { type: 'button', class: 'btn ghost sm', text: 'Clear selection', on: { click: function () { s.clear(); } } }));
@@ -82,7 +83,7 @@
         if (!c.inMonth) return;
         var on = s.set.has(c.day);
         c.el.classList.toggle('is-selected', on);
-        if (s.on) c.el.setAttribute('aria-pressed', String(on)); else c.el.removeAttribute('aria-pressed');
+        c.el.setAttribute('aria-pressed', String(on));
       });
     };
     function changed() { s.paint(); if (o.onChange) o.onChange(s.days()); }
@@ -95,46 +96,55 @@
       cs.forEach(function (c) { if (all) s.set.delete(c.day); else s.set.add(c.day); });
       changed();
     }
-    s.setMode = function (on) {
-      on = !!on; if (on === s.on) return;
-      s.on = on; if (!on) { s.set = new Set(); anchor = null; }
-      s.toolbar.hidden = !on; g.root.classList.toggle('select-mode', on);
-      changed(); if (o.onMode) o.onMode(on);
-    };
+    function toggleIdx(idx) { var c = g.cells[idx]; if (!can(c)) return; anchor = idx; if (s.set.has(c.day)) s.set.delete(c.day); else s.set.add(c.day); changed(); }
     s.clear = function () { s.set = new Set(); anchor = null; changed(); };
     s.selectAll = function () { g.cells.forEach(function (c) { if (can(c)) s.set.add(c.day); }); changed(); };
+    function applyDrag(idx) { s.set = new Set(drag.base); setRange(drag.start, idx, drag.add); changed(); }
+    function startDrag(idx) { drag = { start: idx, base: new Set(s.set), add: !s.set.has(g.cells[idx].day) }; anchor = idx; applyDrag(idx); }
+    function cellFromPoint(x, y) {
+      var el = document.elementFromPoint(x, y), b = el && el.closest && el.closest('.day');
+      return b && g.root.contains(b) && b.dataset.i !== undefined ? +b.dataset.i : null;
+    }
 
     g.root.addEventListener('pointerdown', function (e) {
-      if (!s.on || e.button > 0) return;
-      var b = e.target.closest('.day'); if (!b || b.disabled) return;
+      if (e.button > 0) return;
+      var b = e.target.closest('.day'); if (!b || b.disabled || b.dataset.i === undefined) return;
       var idx = +b.dataset.i, c = g.cells[idx]; if (!can(c)) return;
+      if (e.pointerType === 'touch') {
+        // Touch: a quick tap toggles; only a ~300ms long-press starts a drag, so the page can still scroll.
+        pend = { idx: idx, x: e.clientX, y: e.clientY, timer: setTimeout(function () { if (pend) { startDrag(pend.idx); pend.fired = true; if (navigator.vibrate) navigator.vibrate(10); } }, 300) };
+        return;
+      }
       e.preventDefault(); b.focus({ preventScroll: true });
       if (e.shiftKey && anchor != null) { setRange(anchor, idx, true); changed(); return; }
-      drag = { start: idx, base: new Set(s.set), add: !s.set.has(c.day) };
-      anchor = idx; applyDrag(idx);
+      startDrag(idx);
     });
-    function applyDrag(idx) {
-      s.set = new Set(drag.base); setRange(drag.start, idx, drag.add); changed();
-    }
     document.addEventListener('pointermove', function (e) {
+      if (pend && !pend.fired) { if (Math.abs(e.clientX - pend.x) + Math.abs(e.clientY - pend.y) > 8) { clearTimeout(pend.timer); pend = null; } return; }
       if (!drag) return;
-      var el = document.elementFromPoint(e.clientX, e.clientY), b = el && el.closest && el.closest('.day');
-      if (b && g.root.contains(b) && b.dataset.i !== undefined) applyDrag(+b.dataset.i);
+      var idx = cellFromPoint(e.clientX, e.clientY); if (idx != null) applyDrag(idx);
     });
-    var end = function () { drag = null; };
+    // Once a long-press drag is active, stop the page from scrolling under the finger.
+    document.addEventListener('touchmove', function (e) { if (drag && pend && pend.fired) e.preventDefault(); }, { passive: false });
+    var end = function (e) {
+      if (pend && !pend.fired) { clearTimeout(pend.timer); if (e.type === 'pointerup') toggleIdx(pend.idx); }
+      pend = null; drag = null;
+    };
     document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
 
     g.root.addEventListener('click', function (e) {
-      if (!s.on) return;
       var wh = e.target.closest('.week-handle'), dw = e.target.closest('.dow'), b = e.target.closest('.day');
       if (wh) { var r = +wh.dataset.row; toggleGroup(g.cells.slice(r * 7, r * 7 + 7)); }
       else if (dw) { var d = +dw.dataset.dow; toggleGroup(g.cells.filter(function (c) { return c.inMonth && CS.dow(c.day) === d; })); }
-      else if (b && e.detail === 0 && b.dataset.i !== undefined) { // keyboard (Space/Enter); mouse/touch handled on pointerdown
-        var c = g.cells[+b.dataset.i]; if (can(c)) { anchor = c.i; if (s.set.has(c.day)) s.set.delete(c.day); else s.set.add(c.day); changed(); }
-      }
+      else if (b && e.detail === 0 && b.dataset.i !== undefined) toggleIdx(+b.dataset.i); // keyboard (Space/Enter)
+    });
+    g.root.addEventListener('dblclick', function (e) {
+      var b = e.target.closest('.day'); if (!b || b.dataset.i === undefined) return;
+      var c = g.cells[+b.dataset.i]; if (!can(c)) return;
+      s.set = new Set([c.day]); anchor = c.i; changed(); if (o.onOpen) o.onOpen(c.day);
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && s.on && !document.querySelector('dialog[open]') && !document.querySelector('.popover')) s.setMode(false);
+      if (e.key === 'Escape' && s.set.size && !document.querySelector('dialog[open]') && !document.querySelector('.popover') && g.root.isConnected) s.clear();
     });
     return s;
   };
@@ -148,11 +158,13 @@
         bar.text = h('strong', { class: 'selbar-text' });
         bar.edit = h('button', { type: 'button', class: 'btn primary', text: 'Edit capacity' });
         bar.clear = h('button', { type: 'button', class: 'btn ghost', text: 'Clear' });
-        bar.el.append(bar.text, h('span', { class: 'grow' }), bar.edit, bar.clear);
+        bar.details = h('button', { type: 'button', class: 'btn ghost', text: 'Day details' });
+        bar.el.append(bar.text, h('span', { class: 'grow' }), bar.details, bar.edit, bar.clear);
         document.body.appendChild(bar.el);
       }
       bar.text.textContent = n + (n === 1 ? ' date selected' : ' dates selected');
       bar.edit.onclick = handlers.edit; bar.clear.onclick = handlers.clear;
+      bar.details.hidden = !(n === 1 && handlers.details); bar.details.onclick = handlers.details || null;
       bar.el.setAttribute('aria-hidden', 'false'); bar.el.inert = false;
       requestAnimationFrame(function () { bar.el.classList.add('in'); });
       document.body.classList.add('has-selbar');
