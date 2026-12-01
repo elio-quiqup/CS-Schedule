@@ -150,6 +150,10 @@
     return p.d + ' ' + MON_SHORT[p.m - 1] + ', ' + pad(p.h) + ':' + pad(p.mi);
   };
   CS.fmtDayInTz = function (iso, tz) { var p = CS.partsInTz(iso, tz); return p.d + ' ' + MON_SHORT[p.m - 1]; };
+  CS.fmtAt = function (iso, tz) { // Thu 25 Dec at 00:00
+    var p = CS.partsInTz(iso, tz);
+    return CS.fmtShort(CS.ymd(p.y, p.m, p.d)) + ' at ' + pad(p.h) + ':' + pad(p.mi);
+  };
   CS.fmtStamp = function (iso, tz) { // Tue 14 Jan, 09:30
     if (!iso) return '';
     var p = CS.partsInTz(iso, tz), s = CS.ymd(p.y, p.m, p.d);

@@ -133,6 +133,12 @@
 
   function scopeCap(day, scope) { return scope === '' ? CS.capFor(day) : CS.teamCapFor(day, scope); }
   function scopePicks(day, scope) { return scope === '' ? CS.picksOn(day) : CS.picksOnTeam(day, scope); }
+  // Weekday default for a scope on a date (Total: settings; team: team_default_caps, null = no limit).
+  function defaultCap(day, scope) {
+    var dow = CS.dow(day);
+    if (scope === '') return Number((S.settings.default_caps || {})[String(dow)] || 0);
+    return S.teamCaps.has(scope + '|' + dow) ? S.teamCaps.get(scope + '|' + dow) : null;
+  }
 
   // Reusable per-date capacity editor: Total + one row per team. Used by the Capacity tab and the admin day sheet.
   CS.capEditor = function (day, o) {
@@ -192,8 +198,8 @@
     return api;
   };
 
-  function renderCapacity() {
-    if (CS.isLoading()) { mount('capacity', [skeleton(3), skeleton(8)]); return; }
+  function renderCapacity(o) {
+    if (CS.isLoading() && !capG && !S.settings) { mount('capacity', [skeleton(3), skeleton(8)]); return; }
     var scope = capUi.scope;
     if (scope && !S.teams.some(function (t) { return t.name === scope; })) scope = capUi.scope = '';
     if (capUi.drawn !== scope) { capUi.dirty = false; capUi.drawn = scope; }
@@ -250,23 +256,60 @@
         cardHead(label + ' weekday defaults', scope === '' ? 'Maximum agents off per weekday across the whole team. 0 blocks the weekday.' : 'Maximum agents from ' + scope + ' off per weekday. "No limit" means only the total applies.', h('div', { class: 'row gap' }, reset, save))),
       h('div', { class: 'wd-grid' }, steppers));
 
-    // month grid for the selected scope
-    var first = S.month, lead = (CS.dow(first) - CS.WEEK_START + 7) % 7, today = CS.today();
-    var grid = h('div', { class: 'cal-grid cap-grid', role: 'group', 'aria-label': label + ' capacity by date, ' + CS.monthTitle(first) });
-    for (var k = 0; k < lead; k++) grid.appendChild(h('span', { class: 'day is-other', 'aria-hidden': 'true' }));
-    CS.monthDays(first).forEach(function (day) {
-      var o = CS.dayCapRow(day, scope), cap = scopeCap(day, scope), n = scopePicks(day, scope).length;
-      var b = h('button', { type: 'button', class: 'day cap-day' + (o ? ' is-override' : '') + (cap === 0 ? ' is-blocked' : '') + (day === today ? ' is-today' : ''),
-        'aria-label': CS.fmtLong(day) + ', ' + label + ' limit ' + (cap == null ? 'none' : cap) + ', ' + n + ' picked' + (o ? ', custom limit' : ', default limit'), on: { click: function () { editDayCap(day); } } },
-        h('span', { class: 'd-top' }, h('span', { class: 'd-num', text: CS.parse(day).d }), h('span', { class: 'd-cap', text: cap == null ? String(n) : n + '/' + cap })),
-        h('span', { class: 'cap-big', text: cap === 0 ? 'Blocked' : cap == null ? '∞' : cap }),
-        h('span', { class: 'd-foot' }, h('span', { class: 'd-tag' }, o ? [CS.icon('spark', 12), h('span', { text: 'Custom' })] : null), h('span', { class: 'd-bar' }, h('i', { style: '--p:' + (cap ? Math.min(1, n / cap) : 0) }))));
-      grid.appendChild(b);
+    // month grid for the selected scope (shared grid: entrance, slide, keyboard, multi-select)
+    ensureCapGrid();
+    CS.clear(capHead);
+    capHead.append(h('h3', { text: label + ' limits for ' + CS.monthTitle(S.month) }), h('p', { class: 'muted small', text: 'Click a date to edit the total and every team at once, or use Select dates to change many at once. Custom dates are marked.' }));
+    var had = !!capG.el;
+    if (capG.month !== S.month) { capSel.clear(); capG.build(S.month, o && o.monthChanged ? o.dir : 0); }
+    else if (o && o.viewChanged && had) capG.enter();
+    paintCap(scope, label);
+    mount('capacity', [defaults, capCal]);
+  }
+
+  var capG = null, capSel = null, capCal = null, capHead = null, capScope = '', capLabel = 'Total';
+  function ensureCapGrid() {
+    if (capG) return;
+    capG = CS.makeGrid({
+      label: function (m) { return capLabel + ' capacity by date, ' + CS.monthTitle(m); },
+      cellInit: function (c) {
+        c.cap = h('span', { class: 'd-cap' }); c.big = h('span', { class: 'cap-big' }); c.tag = h('span', { class: 'd-tag' }); c.fill = h('i');
+        c.el.classList.add('cap-day', 'is-act');
+        c.el.append(h('span', { class: 'd-top' }, c.num, c.cap), c.big, h('span', { class: 'd-foot' }, c.tag, h('span', { class: 'd-bar' }, c.fill)));
+      }
     });
-    var cal = h('section', { class: 'card cal' },
-      h('div', { class: 'cal-head' }, h('h3', { text: label + ' limits for ' + CS.monthTitle(first) }), h('p', { class: 'muted small', text: 'Click a date to edit the total and every team at once. Custom dates are marked.' })),
-      h('div', { class: 'cal-dow', 'aria-hidden': 'true' }, CS.weekdayOrder().map(function (d) { return h('span', { text: CS.DAY_SHORT[d] }); })), grid);
-    mount('capacity', [defaults, cal]);
+    capSel = CS.makeSelection(capG, {
+      onChange: function (days) {
+        if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { capSel.setMode(false); }); }, clear: function () { capSel.clear(); } });
+        else CS.selBar.hide();
+      },
+      onMode: function () { if (CS.syncSelectToggle) CS.syncSelectToggle(); }
+    });
+    capHead = h('div', { class: 'cal-head' });
+    capCal = h('section', { class: 'card cal' }, capHead, capG.root);
+    capG.root.addEventListener('click', function (e) {
+      if (capSel.on) return;
+      var b = e.target.closest('.day'); if (!b || b.disabled || b.dataset.i === undefined) return;
+      var c = capG.cells[+b.dataset.i]; if (c && c.inMonth) { capG.setRoving(c.i); editDayCap(c.day); }
+    });
+  }
+  function paintCap(scope, label) {
+    capScope = scope; capLabel = label;
+    var today = CS.today(), loading = CS.isLoading();
+    capG.el.classList.toggle('is-loading', loading);
+    capG.cells.forEach(function (c) {
+      if (!c.inMonth) return;
+      var el = c.el, day = c.day;
+      if (loading) { el.className = 'day cap-day is-skel' + (day === today ? ' is-today' : ''); return; }
+      var o = CS.dayCapRow(day, scope), cap = scopeCap(day, scope), n = scopePicks(day, scope).length;
+      el.className = 'day cap-day is-act' + (o ? ' is-override' : '') + (cap === 0 ? ' is-blocked' : '') + (day === today ? ' is-today' : '') + (capSel.set.has(day) ? ' is-selected' : '');
+      el.setAttribute('aria-label', CS.fmtLong(day) + ', ' + label + ' limit ' + (cap == null ? 'none' : cap) + ', ' + n + ' picked' + (o ? ', custom limit' : ', default limit'));
+      c.cap.textContent = cap == null ? String(n) : n + '/' + cap;
+      c.big.textContent = cap === 0 ? 'Closed' : cap == null ? '\u221e' : cap;
+      c.fill.style.setProperty('--p', cap ? Math.min(1, n / cap) : 0);
+      CS.clear(c.tag); if (o) c.tag.append(CS.icon('spark', 12), h('span', { text: 'Custom' }));
+    });
+    capSel.paint();
   }
 
   function editDayCap(day) {
@@ -478,8 +521,106 @@
     mount('settings', [defaults, month]);
   }
 
+  /* =========================================================== Bulk capacity editor */
+  CS.bulkCapEditor = function (days, done) {
+    var scopes = [{ team: '', label: 'Total' }].concat(S.teams.map(function (t) { return { team: t.name, label: t.name }; }));
+    var rows = scopes.map(function (sc) { return { sc: sc, mode: 'keep', value: 1 }; });
+    var MODES = [{ value: 'keep', label: 'Keep as is' }, { value: 'set', label: 'Set to' }, { value: 'close', label: 'Close (0)' }, { value: 'reset', label: 'Reset to default' }];
+
+    // Work out what would change and which (date, scope) pairs would drop below the number already picked.
+    function plan() {
+      var ops = [], skipped = [];
+      days.forEach(function (day) {
+        rows.forEach(function (r) {
+          if (r.mode === 'keep') return;
+          var team = r.sc.team, picked = scopePicks(day, team).length, existing = CS.dayCapRow(day, team);
+          if (r.mode === 'reset') {
+            if (!existing) return;
+            var def = defaultCap(day, team);
+            if (def != null && def < picked) skipped.push({ day: day, label: r.sc.label, picked: picked }); else ops.push({ day: day, team: team, del: true });
+            return;
+          }
+          var v = r.mode === 'close' ? 0 : r.value;
+          if (v < picked) skipped.push({ day: day, label: r.sc.label, picked: picked });
+          else ops.push({ day: day, team: team, value: v, note: existing ? existing.note : null });
+        });
+      });
+      return { ops: ops, skipped: skipped };
+    }
+
+    async function commit(p) {
+      var sets = p.ops.filter(function (o) { return !o.del; }).map(function (o) { return { day: o.day, team: o.team, max_off: o.value, note: o.note }; });
+      var byTeam = {};
+      p.ops.filter(function (o) { return o.del; }).forEach(function (o) { (byTeam[o.team] = byTeam[o.team] || []).push(o.day); });
+      await S.api.saveDayCaps(sets);
+      for (var t in byTeam) await S.api.deleteDayCaps(t, byTeam[t]);
+      var n = {}; p.ops.forEach(function (o) { n[o.day] = 1; });
+      await CS.reloadAll();
+      CS.toast('Updated ' + Object.keys(n).length + ' date' + (Object.keys(n).length === 1 ? '' : 's') + '.', 'success');
+      done();
+    }
+
+    function review(p) {
+      var by = {};
+      p.skipped.forEach(function (s) { (by[s.label] = by[s.label] || []).push(s); });
+      var list = Object.keys(by).map(function (label) {
+        var arr = by[label];
+        return h('li', null, h('strong', { text: arr.length + ' date' + (arr.length === 1 ? '' : 's') + ' skipped for ' + label + ': ' }),
+          h('span', { class: 'muted', text: arr.map(function (s) { return CS.fmtShort(s.day) + ' (' + s.picked + ' picked)'; }).join(', ') }));
+      });
+      CS.modal({
+        title: 'Some dates cannot change', wide: true,
+        body: h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'A limit cannot go below the number of agents already off. These were left as they are:' }), h('ul', { class: 'skip-list' }, list)),
+        actions: [
+          { label: 'Back', kind: 'ghost', onClick: function () { editor(); return false; } },
+          { label: p.ops.length ? 'Save the other ' + p.ops.length + ' change' + (p.ops.length === 1 ? '' : 's') : 'Nothing left to save', kind: 'primary', onClick: async function () {
+            if (!p.ops.length) return false;
+            try { await commit(p); } catch (e) { CS.toast(e.message, 'error'); return false; }
+          } }
+        ]
+      });
+    }
+
+    async function apply() {
+      var p = plan();
+      if (!p.ops.length && !p.skipped.length) { CS.toast('Nothing to change.', 'info'); return false; }
+      if (p.skipped.length) { review(p); return false; }
+      try { await commit(p); } catch (e) { CS.toast(e.message, 'error'); return false; }
+    }
+
+    function editor() {
+      var list = h('div', { class: 'cap-editor' });
+      var shortcut = h('button', { type: 'button', class: 'btn danger bulk-close block' }, CS.icon('ban', 16), 'Close these dates for everyone');
+      shortcut.addEventListener('click', function () {
+        rows.forEach(function (r) { r.mode = r.sc.team === '' ? 'close' : 'keep'; });
+        CS.busy(shortcut, async function () { if ((await apply()) !== false) { var d = $('#modal'); if (d.open) d.close(); } });
+      });
+      rows.forEach(function (r) {
+        var stp = CS.Stepper({ value: r.value, min: 0, max: 99, label: r.sc.label + ' limit', onChange: function (v) { r.value = v; } });
+        var cell = h('div', { class: 'bulk-val' });
+        var sel = CS.Select({ label: r.sc.label + ' change', value: r.mode, options: MODES, class: 'bulk-mode', onChange: function (v) { r.mode = v; stp.el.hidden = v !== 'set'; } });
+        stp.el.hidden = r.mode !== 'set';
+        cell.append(sel.el, stp.el);
+        list.appendChild(h('div', { class: 'cap-row bulk-row' }, h('div', { class: 'cr-name' }, h('strong', { text: r.sc.label }), h('span', { class: 'muted small', text: r.sc.team === '' ? 'Overall limit' : 'Team limit' })), cell));
+      });
+      var shown = days.length > 6 ? days.slice(0, 6).map(CS.fmtShort).join(', ') + ' and ' + (days.length - 6) + ' more' : days.map(CS.fmtShort).join(', ');
+      CS.modal({
+        title: 'Edit capacity for ' + days.length + ' date' + (days.length === 1 ? '' : 's'), wide: true,
+        body: h('div', { class: 'stack' }, h('p', { class: 'muted small', text: shown }), shortcut, list),
+        actions: [{ label: 'Cancel', kind: 'ghost' }, { label: 'Apply', kind: 'primary', onClick: apply }]
+      });
+    }
+    editor();
+  };
+
   CS.registerView('overview', { render: renderOverview });
-  CS.registerView('capacity', { render: renderCapacity });
+  CS.registerView('capacity', {
+    render: renderCapacity,
+    canSelect: function () { return true; },
+    isSelectMode: function () { return !!(capSel && capSel.on); },
+    setSelectMode: function (on) { if (capSel) capSel.setMode(on); },
+    reset: function () { if (capSel) capSel.setMode(false); capG = capSel = capCal = capHead = null; }
+  });
   CS.registerView('agents', { render: renderAgents });
   CS.registerView('settings', { render: renderSettings });
 })();

@@ -88,6 +88,8 @@
   };
   CS.go = function (view) {
     if (!VIEWS.includes(view) || (view !== 'calendar' && !CS.isAdmin())) view = 'calendar';
+    var pv = CS.views[S.view];
+    if (pv && pv.setSelectMode && view !== S.view) pv.setSelectMode(false);
     S.view = view;
     if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
     CS.render({ viewChanged: true });
@@ -120,6 +122,17 @@
     VIEWS.forEach(function (v) { var el = $('#v-' + v); if (el) el.hidden = v !== S.view; });
     var view = CS.views[S.view];
     if (view) view.render(o);
+    CS.syncSelectToggle();
+  };
+
+  // "Select dates" toggle (admins, calendar-style tabs only)
+  CS.syncSelectToggle = function () {
+    var b = $('#select-toggle'), v = CS.views[S.view];
+    var show = CS.isAdmin() && !NO_MONTH[S.view] && !!(v && v.canSelect && v.canSelect());
+    b.hidden = !show;
+    var on = show && v.isSelectMode();
+    b.setAttribute('aria-pressed', String(on)); b.classList.toggle('is-on', on);
+    b.lastChild.textContent = on ? 'Done selecting' : 'Select dates';
   };
 
   function buildTabs() {
@@ -260,7 +273,8 @@
   function exitApp(message) {
     if (S.unsub) { S.unsub(); S.unsub = null; }
     S.me = null; S.ready = false; S.picks = []; S.byDay = new Map();
-    CS.views.calendar && CS.views.calendar.reset && CS.views.calendar.reset();
+    Object.keys(CS.views).forEach(function (k) { if (CS.views[k].reset) CS.views[k].reset(); });
+    CS.selBar.hide();
     history.replaceState(null, '', location.pathname + location.search);
     showAuth(message);
   }
@@ -280,6 +294,7 @@
     $('#month-prev').addEventListener('click', function () { CS.setMonth(CS.addMonths(S.month, -1), -1); });
     $('#month-next').addEventListener('click', function () { CS.setMonth(CS.addMonths(S.month, 1), 1); });
     $('#theme-btn').addEventListener('click', toggleTheme);
+    $('#select-toggle').addEventListener('click', function () { var v = CS.views[S.view]; if (v && v.setSelectMode) v.setSelectMode(!v.isSelectMode()); CS.syncSelectToggle(); });
     $('#account-btn').addEventListener('click', openAccountMenu);
     syncThemeBtn();
     window.addEventListener('hashchange', function () { if (S.me) CS.go(location.hash.slice(1)); });

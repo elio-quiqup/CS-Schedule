@@ -5,20 +5,20 @@
 
   CS.createDemoApi = function (params) {
     var asAgent = params.get('as') === 'agent', wantMine = params.get('mine') === '1';
-    var NAMES = [['Layla Haddad', 'LM'], ['Omar Khalil', 'LM'], ['Nour Saleh', 'CB'], ['Karim Aoun', 'FF'], ['Maya Farah', 'CB'], ['Rami Daher', 'LM'],
-      ['Dina Mansour', 'FF'], ['Sami Nassar', 'CB'], ['Lina Gerges', 'LM'], ['Tarek Yazbek', 'FF'], ['Rita Abboud', 'CB'], ['Jad Fakhoury', 'LM'],
-      ['Yara Sleiman', 'FF'], ['Elias Rizk', 'CB'], ['Hala Moussa', 'LM'], ['Fadi Hamdan', 'FF']];
-    var profiles = [{ id: 'me', full_name: asAgent ? 'Sara Bitar' : 'Alex Morgan', email: asAgent ? 'sara@example.com' : 'alex@example.com', role: asAgent ? 'agent' : 'admin', team: asAgent ? 'FF' : null, active: true, created_at: '2026-01-05T08:00:00Z' }];
+    var NAMES = [['Layla Haddad', 'ECS'], ['Omar Khalil', 'ECS'], ['Nour Saleh', 'CCS'], ['Karim Aoun', 'ECS'], ['Maya Farah', 'CCS'], ['Rami Daher', 'ECS'],
+      ['Dina Mansour', 'CCS'], ['Sami Nassar', 'CCS'], ['Lina Gerges', 'ECS'], ['Tarek Yazbek', 'CCS'], ['Rita Abboud', 'CCS'], ['Jad Fakhoury', 'ECS'],
+      ['Yara Sleiman', 'CCS'], ['Elias Rizk', 'ECS'], ['Hala Moussa', 'ECS'], ['Fadi Hamdan', 'CCS']];
+    var profiles = [{ id: 'me', full_name: asAgent ? 'Sara Bitar' : 'Alex Morgan', email: asAgent ? 'sara@example.com' : 'alex@example.com', role: asAgent ? 'agent' : 'admin', team: asAgent ? 'CCS' : null, active: true, created_at: '2026-01-05T08:00:00Z' }];
     NAMES.forEach(function (n, i) {
       profiles.push({ id: 'u' + i, full_name: n[0], email: n[0].toLowerCase().replace(/[^a-z]+/g, '.') + '@example.com', role: 'agent', team: n[1], active: i !== 14, created_at: '2026-01-05T08:00:00Z' });
     });
     if (asAgent) profiles.push({ id: 'adm', full_name: 'Alex Morgan', email: 'alex@example.com', role: 'admin', team: null, active: true, created_at: '2026-01-01T08:00:00Z' });
 
     var settings = { id: 1, default_caps: { 0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 1 }, open_days_before: 7, close_day_of_month: 1, allow_change: true, show_names: true, timezone: 'Asia/Beirut', updated_at: new Date().toISOString() };
-    var teams = [{ name: 'LM', position: 0 }, { name: 'CB', position: 1 }, { name: 'FF', position: 2 }];
-    // per-team weekday caps (no entry = no limit): FF max 1 per day, CB max 2 on Mon-Fri
+    var teams = [{ name: 'ECS', position: 0 }, { name: 'CCS', position: 1 }];
+    // per-team weekday caps (no entry = no limit): CCS max 1 per day, ECS max 2 on Mon-Fri
     var teamCaps = [];
-    [1, 2, 3, 4, 5].forEach(function (w) { teamCaps.push({ team: 'FF', dow: w, max_off: 1 }); teamCaps.push({ team: 'CB', dow: w, max_off: 2 }); });
+    [1, 2, 3, 4, 5].forEach(function (w) { teamCaps.push({ team: 'CCS', dow: w, max_off: 1 }); teamCaps.push({ team: 'ECS', dow: w, max_off: 2 }); });
     var dayCaps = {}, windows = {}, picks = [], seeded = {}, signedIn = true, authCb = null, seq = 1;
 
     // Seed deterministic picks for a month the first time it is requested.
@@ -26,7 +26,7 @@
       if (seeded[month]) return; seeded[month] = true;
       var p = CS.parse(month), seedN = p.y * 12 + p.m, days = CS.monthDays(month);
       var r = function () { seedN = (seedN * 9301 + 49297) % 233280; return seedN / 233280; };
-      if (p.m === 12) { dayCaps[CS.ymd(p.y, 12, 25) + '|'] = { day: CS.ymd(p.y, 12, 25), team: '', max_off: 0, note: 'Public holiday' }; dayCaps[CS.ymd(p.y, 12, 31) + '|'] = { day: CS.ymd(p.y, 12, 31), team: '', max_off: 1, note: 'Year-end coverage' }; dayCaps[CS.ymd(p.y, 12, 17) + '|LM'] = { day: CS.ymd(p.y, 12, 17), team: 'LM', max_off: 1, note: null }; }
+      if (p.m === 12) { dayCaps[CS.ymd(p.y, 12, 25) + '|'] = { day: CS.ymd(p.y, 12, 25), team: '', max_off: 0, note: 'Public holiday' }; dayCaps[CS.ymd(p.y, 12, 31) + '|'] = { day: CS.ymd(p.y, 12, 31), team: '', max_off: 1, note: 'Year-end coverage' }; dayCaps[CS.ymd(p.y, 12, 17) + '|ECS'] = { day: CS.ymd(p.y, 12, 17), team: 'ECS', max_off: 1, note: null }; }
       var weekdays = days.filter(function (d) { return capFor(d) > 0; });
       var agents = profiles.filter(function (x) { return x.active && x.role === 'agent' && x.id !== 'me'; });
       agents.slice(0, 11).forEach(function (a, i) {
@@ -117,6 +117,8 @@
       },
       unpick: function (month, o) { var uid = (o && o.user) || 'me'; picks = picks.filter(function (k) { return !(k.user_id === uid && k.month === month); }); return wait(); },
       saveDayCap: function (day, team, max, note) { dayCaps[day + '|' + (team || '')] = { day: day, team: team || '', max_off: max, note: note }; return wait(); },
+      saveDayCaps: function (rows) { rows.forEach(function (r) { dayCaps[r.day + '|' + (r.team || '')] = { day: r.day, team: r.team || '', max_off: r.max_off, note: r.note || null }; }); return wait(); },
+      deleteDayCaps: function (team, days) { days.forEach(function (x) { delete dayCaps[x + '|' + (team || '')]; }); return wait(); },
       deleteDayCap: function (day, team) { delete dayCaps[day + '|' + (team || '')]; return wait(); },
       saveMonthWindow: function (month, w) { windows[month] = { opens_at: w.opens_at, closes_at: w.closes_at, locked: !!w.locked }; return wait(); },
       deleteMonthWindow: function (month) { delete windows[month]; return wait(); },

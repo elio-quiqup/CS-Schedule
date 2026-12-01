@@ -88,6 +88,9 @@
 
       // team '' = overall cap for the date, otherwise that team's override
       async saveDayCap(day, team, maxOff, note) { await q(sb.from('day_caps').upsert({ day: day, team: team || '', max_off: maxOff, note: note || null })); },
+      // Batch helpers for multi-date editing: one upsert with an array, deletes grouped per team.
+      async saveDayCaps(rows) { if (rows.length) await q(sb.from('day_caps').upsert(rows.map(function (r) { return { day: r.day, team: r.team || '', max_off: r.max_off, note: r.note || null }; }))); },
+      async deleteDayCaps(team, days) { if (days.length) await q(sb.from('day_caps').delete().eq('team', team || '').in('day', days)); },
       async deleteDayCap(day, team) { await q(sb.from('day_caps').delete().eq('day', day).eq('team', team || '')); },
       async saveMonthWindow(month, w) {
         await q(sb.from('month_windows').upsert({ month: month, opens_at: w.opens_at || null, closes_at: w.closes_at || null, locked: !!w.locked }));

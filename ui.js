@@ -234,7 +234,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     var d = CS.$('#modal');
     d.addEventListener('click', function (e) { if (e.target === d) d.close(); }); // backdrop click
-    d.addEventListener('close', function () { CS.clear(d); if (onCloseCb) { var f = onCloseCb; onCloseCb = null; f(); } });
+    d.addEventListener('close', function () { if (d.open) return; /* a newer modal replaced this one */ CS.clear(d); if (onCloseCb) { var f = onCloseCb; onCloseCb = null; f(); } });
   });
   CS.confirm = function (title, message, okLabel, kind) {
     return new Promise(function (resolve) {

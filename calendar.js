@@ -2,96 +2,78 @@
 (function () {
   var CS = window.CS, h = CS.h, $ = CS.$, S = CS.state;
 
-  var root, summaryEl, wrapEl, gridEl, cells = [], built = null, firstDone = false, focusIdx = 0, popDay = null;
+  var root, summaryEl, bannerEl, wrapEl, g, sel, popDay = null;
 
   /* ---------- Per-day state ---------- */
+  // state is the visual state: mine | dim (past) | blocked (cap 0) | full | available.
+  // lockMsg (agents only): the date looks normal but cannot be picked right now (window not open, locked in...).
   function info(day, today, w, my) {
+    var admin = CS.isAdmin();
     var cap = CS.capFor(day), picks = CS.picksOn(day), n = picks.length, note = (CS.dayCapRow(day, '') || {}).note || '';
     var tm = (S.me && S.me.team) || '', tcap = tm ? CS.teamCapFor(day, tm) : null, tn = tm ? CS.picksOnTeam(day, tm).length : 0;
-    var open = !!(w && w.open), past = day < today, state, reason = '', fullLabel = 'Full';
+    var state, reason = '', fullLabel = 'Full', lockMsg = '';
     if (my && my.day === day) state = 'mine';
-    else if (cap === 0) { state = 'blocked'; reason = 'This date is blocked' + (note ? ': ' + note : '.'); }
+    else if (day < today) { state = 'dim'; reason = 'This date has passed.'; }
+    else if (cap === 0) { state = 'blocked'; reason = 'This date is closed for everyone' + (note ? ': ' + note : '.'); }
     else if (n >= cap) { state = 'full'; reason = 'This date is full.'; }
     else if (tcap != null && tn >= tcap) { state = 'full'; fullLabel = 'Full for ' + tm; reason = 'That date is full for the ' + tm + ' team.'; }
-    else if (past) { state = 'dim'; reason = 'This date has passed.'; }
-    else if (!open) { state = 'dim'; reason = w ? (w.kind === 'soon' ? 'Picking is not open yet.' : w.kind === 'locked' ? 'Picking is locked for this month.' : 'Picking is closed for this month.') : 'Loading'; }
-    else if (my && !(S.settings && S.settings.allow_change)) { state = 'dim'; reason = 'Your pick is locked in. Ask your team lead to change it.'; }
     else state = 'available';
-    // team caps worth showing: the agent's own team, or every team that has a cap for admins
-    var teams = (CS.isAdmin() ? S.teams.map(function (t) { return t.name; }) : tm ? [tm] : []).map(function (t) {
+    if (!admin && state === 'available') {
+      if (!w) lockMsg = 'Loading';
+      else if (!w.open) lockMsg = w.kind === 'soon' ? w.text : w.kind === 'locked' ? 'Picking is locked' : 'Picking is closed';
+      else if (my && !(S.settings && S.settings.allow_change)) lockMsg = 'Your pick is locked in. Ask your team lead to change it.';
+    }
+    var left = cap - n; if (!admin && tcap != null) left = Math.min(left, tcap - tn);
+    var teams = (admin ? S.teams.map(function (t) { return t.name; }) : tm ? [tm] : []).map(function (t) {
       return { team: t, cap: CS.teamCapFor(day, t), n: CS.picksOnTeam(day, t).length };
     }).filter(function (t) { return t.cap != null; });
-    return { day: day, cap: cap, picks: picks, n: n, note: note, state: state, reason: reason, fullLabel: fullLabel, teams: teams };
+    var act = admin || (!lockMsg && (state !== 'dim' || n > 0));
+    return { day: day, cap: cap, picks: picks, n: n, note: note, state: state, reason: reason, fullLabel: fullLabel, teams: teams, lockMsg: lockMsg, left: left, act: act };
   }
-  var STATE_WORD = { available: 'available', mine: 'your day off', full: 'full', blocked: 'blocked', dim: 'not available' };
+  var STATE_WORD = { available: 'available', mine: 'your day off', full: 'full', blocked: 'closed for everyone', dim: 'past' };
 
-  /* ---------- Grid ---------- */
-  function buildGrid(dir) {
-    var first = S.month, lead = (CS.dow(first) - CS.WEEK_START + 7) % 7, start = CS.addDays(first, -lead);
-    var grid = h('div', { class: 'cal-grid' + (firstDone ? '' : ' enter'), role: 'group', 'aria-label': CS.monthTitle(first) + ' calendar' });
-    cells = [];
-    var total = Math.ceil((lead + CS.daysInMonth(first)) / 7) * 7; // 5 or 6 week rows
-    for (var i = 0; i < total; i++) {
-      var day = CS.addDays(start, i), inMonth = CS.monthOf(day) === first;
-      var c = { day: day, inMonth: inMonth, sig: '' };
-      c.el = h('button', { type: 'button', class: 'day' + (inMonth ? '' : ' is-other'), 'data-i': i, style: '--i:' + i, tabindex: -1, disabled: !inMonth });
-      c.num = h('span', { class: 'd-num', text: CS.parse(day).d });
-      c.cap = h('span', { class: 'd-cap' });
-      c.av = h('span', { class: 'd-av' });
-      c.tag = h('span', { class: 'd-tag' });
-      c.team = h('span', { class: 'd-team' });
-      c.fill = h('i');
-      c.el.append(h('span', { class: 'd-top' }, c.num, c.cap));
-      if (inMonth) c.el.append(c.av, c.team, h('span', { class: 'd-foot' }, c.tag, h('span', { class: 'd-bar' }, c.fill)));
-      cells.push(c); grid.appendChild(c.el);
-    }
-    var old = gridEl;
-    gridEl = grid;
-    if (old) old.replaceWith(grid); else wrapEl.appendChild(grid);
-    if (dir) CS.animate(grid, [{ opacity: 0, transform: 'translateX(' + (dir > 0 ? 36 : -36) + 'px)' }, { opacity: 1, transform: 'none' }], { duration: 260 });
-    built = first; firstDone = true;
-    setTimeout(function () { grid.classList.remove('enter'); }, 1200);
-    var t = CS.today(), ti = cells.findIndex(function (c) { return c.day === t && c.inMonth; });
-    focusIdx = ti >= 0 ? ti : cells.findIndex(function (c) { return c.inMonth; });
-    setRoving(focusIdx);
-  }
+  /* ---------- Cells (structure built by the shared grid; this only patches content) ---------- */
+  // Wider screens give cells room for more avatars.
+  function avLimit() { var w = window.innerWidth; return w >= 1700 ? 8 : w >= 1400 ? 6 : w >= 1100 ? 4 : 3; }
+  var lastAv = 0;
 
-  function setRoving(i) {
-    cells.forEach(function (c, k) { if (c.inMonth) c.el.tabIndex = k === i ? 0 : -1; });
-    focusIdx = i;
+  function cellInit(c) {
+    c.cap = h('span', { class: 'd-cap' }); c.av = h('span', { class: 'd-av' }); c.tag = h('span', { class: 'd-tag' });
+    c.team = h('span', { class: 'd-team' }); c.fill = h('i');
+    c.el.append(h('span', { class: 'd-top' }, c.num, c.cap), c.av, c.team, h('span', { class: 'd-foot' }, c.tag, h('span', { class: 'd-bar' }, c.fill)));
   }
 
   function updateCells() {
     var loading = CS.isLoading(), today = CS.today(), w = loading ? null : CS.windowInfo(), my = loading ? null : CS.myPick();
-    var names = CS.canSeeNames();
-    gridEl.classList.toggle('is-loading', loading);
-    cells.forEach(function (c) {
+    var names = CS.canSeeNames(), avMax = avLimit();
+    g.el.classList.toggle('is-loading', loading);
+    g.cells.forEach(function (c) {
       if (!c.inMonth) return;
-      var el = c.el;
-      el.classList.toggle('is-today', c.day === today);
-      if (loading) { el.className = 'day is-skel' + (c.day === today ? ' is-today' : ''); el.setAttribute('aria-label', CS.fmtLong(c.day) + ', loading'); el.setAttribute('aria-disabled', 'true'); return; }
+      var el = c.el, base = (c.day === today ? ' is-today' : '') + (el.classList.contains('is-selected') ? ' is-selected' : '');
+      if (loading) { el.className = 'day is-skel' + base; el.setAttribute('aria-label', CS.fmtLong(c.day) + ', loading'); el.setAttribute('aria-disabled', 'true'); el.removeAttribute('title'); c.sig = ''; return; }
       var i = info(c.day, today, w, my);
       c.info = i;
       var tsig = i.teams.map(function (t) { return t.team + t.n + '/' + t.cap; }).join();
-      var sig = [i.state, i.n, i.cap, i.fullLabel, tsig, names ? i.picks.map(function (p) { return p.user_id; }).join() : ''].join('|');
-      el.className = 'day is-' + i.state + (c.day === today ? ' is-today' : '') + (i.n ? ' has-picks' : '');
-      el.setAttribute('aria-disabled', i.state === 'available' || i.state === 'mine' || i.n ? 'false' : 'true');
-      el.setAttribute('aria-label', CS.fmtLong(c.day) + (c.day === today ? ' (today)' : '') + ', ' + (i.cap === 0 ? 'blocked' : i.n + ' of ' + i.cap + ' taken') + i.teams.map(function (t) { return ', ' + t.team + ' team ' + t.n + ' of ' + t.cap; }).join('') + ', ' + (i.state === 'full' ? i.fullLabel.toLowerCase() : STATE_WORD[i.state]));
+      var sig = [i.state, i.n, i.cap, i.left, i.fullLabel, tsig, avMax, names ? i.picks.map(function (p) { return p.user_id; }).join() : ''].join('|');
+      el.className = 'day is-' + i.state + base + (i.n ? ' has-picks' : '') + (i.lockMsg ? ' is-locked' : '') + (i.act ? ' is-act' : '');
+      el.setAttribute('aria-disabled', i.act || i.lockMsg ? 'false' : 'true'); // locked cells stay tappable to explain why
+      if (i.lockMsg) el.title = i.lockMsg; else el.removeAttribute('title');
+      el.setAttribute('aria-label', CS.fmtLong(c.day) + (c.day === today ? ' (today)' : '') + ', ' + (i.cap === 0 ? 'closed for everyone' : i.n + ' of ' + i.cap + ' taken') + i.teams.map(function (t) { return ', ' + t.team + ' team ' + t.n + ' of ' + t.cap; }).join('') + ', ' + (i.state === 'full' ? i.fullLabel.toLowerCase() : STATE_WORD[i.state]) + (i.lockMsg ? ', ' + i.lockMsg.toLowerCase() : ''));
       if (sig === c.sig) return;
       c.sig = sig;
-      c.cap.textContent = i.cap === 0 ? '' : i.n + '/' + i.cap;
+      c.cap.textContent = i.cap === 0 ? '' : i.state === 'available' ? i.left + ' left' : i.n + '/' + i.cap;
       c.fill.style.setProperty('--p', i.cap ? Math.min(1, i.n / i.cap) : 0);
       CS.clear(c.av);
       if (names) {
-        i.picks.slice(0, 3).forEach(function (p) { c.av.appendChild(CS.avatar(CS.nameOf(p.user_id), p.user_id, 'xs')); });
-        if (i.picks.length > 3) c.av.appendChild(h('span', { class: 'av xs more', text: '+' + (i.picks.length - 3) }));
+        i.picks.slice(0, avMax).forEach(function (p) { c.av.appendChild(CS.avatar(CS.nameOf(p.user_id), p.user_id, 'xs')); });
+        if (i.picks.length > avMax) c.av.appendChild(h('span', { class: 'av xs more', text: '+' + (i.picks.length - avMax) }));
       }
       CS.clear(c.team);
       i.teams.forEach(function (t) { c.team.appendChild(h('span', { class: 'tchip' + (t.n >= t.cap ? ' is-full' : ''), text: t.team + ' ' + t.n + '/' + t.cap })); });
       CS.clear(c.tag);
       if (i.state === 'mine') c.tag.append(CS.icon('check', 12), h('span', { text: 'Your day' }));
       else if (i.state === 'full') c.tag.append(h('span', { text: i.fullLabel }));
-      else if (i.state === 'blocked') c.tag.append(CS.icon('ban', 12), h('span', { text: 'Blocked' }));
+      else if (i.state === 'blocked') c.tag.append(CS.icon('ban', 12), h('span', { text: 'Closed' }));
       if (popDay === c.day && i.state === 'mine') {
         popDay = null; el.classList.add('pop');
         el.addEventListener('animationend', function () { el.classList.remove('pop'); }, { once: true });
@@ -99,19 +81,18 @@
     });
   }
 
-  function onGridKey(e) {
-    var i = +(e.target.dataset && e.target.dataset.i);
-    if (isNaN(i)) return;
-    var t = null;
-    if (e.key === 'ArrowRight') t = i + 1; else if (e.key === 'ArrowLeft') t = i - 1;
-    else if (e.key === 'ArrowDown') t = i + 7; else if (e.key === 'ArrowUp') t = i - 7;
-    else if (e.key === 'Home') t = cells.findIndex(function (c) { return c.inMonth; });
-    else if (e.key === 'End') t = cells.length - 1 - cells.slice().reverse().findIndex(function (c) { return c.inMonth; });
-    else if (e.key === 'PageDown' || e.key === 'PageUp') {
-      e.preventDefault(); CS.setMonth(CS.addMonths(S.month, e.key === 'PageDown' ? 1 : -1)); return;
-    } else return;
-    e.preventDefault();
-    if (cells[t] && cells[t].inMonth) { setRoving(t); cells[t].el.focus(); }
+  // Gentle banner when agents cannot pick yet / any more.
+  function renderBanner() {
+    var w = CS.isLoading() ? null : CS.windowInfo(), st = S.status, tz = CS.tz(), msg = '';
+    if (w && !w.open) {
+      if (w.kind === 'soon') msg = 'Picking opens ' + CS.fmtAt(st.opens_at, tz);
+      else if (w.kind === 'locked') msg = 'Picking is locked by your team lead.';
+      else msg = st.closes_at ? 'Picking closed on ' + CS.fmtAt(st.closes_at, tz) : 'Picking is closed for this month.';
+      if (CS.isAdmin()) msg += '. This applies to agents; you can still edit capacity.';
+      else if (w.kind === 'soon') msg += '. Dates below are for preview only.';
+    }
+    bannerEl.hidden = !msg;
+    if (msg) { CS.clear(bannerEl); bannerEl.append(CS.icon('cal', 16), h('span', { text: msg })); }
   }
 
   /* ---------- Summary card ---------- */
@@ -150,17 +131,17 @@
 
   function nudge() {
     wrapEl.scrollIntoView({ behavior: CS.reducedMotion() ? 'auto' : 'smooth', block: 'center' });
-    gridEl.classList.remove('nudge'); void gridEl.offsetWidth; gridEl.classList.add('nudge');
+    g.el.classList.remove('nudge'); void g.el.offsetWidth; g.el.classList.add('nudge');
     CS.toast('Tap an open date to move your day off.', 'info');
   }
 
   /* ---------- Day sheet ---------- */
   function openDay(day) {
-    var c = cells.find(function (x) { return x.day === day; }); if (!c || !c.info) return;
-    var i = c.info, names = CS.canSeeNames(), my = CS.myPick(), moving = my && my.day !== day;
+    var c = g.cells.find(function (x) { return x.day === day; }); if (!c || !c.info) return;
+    var i = c.info, names = CS.canSeeNames(), my = CS.myPick(), moving = my && my.day !== day, wOpen0 = CS.windowInfo() && CS.windowInfo().open;
     var body = h('div', { class: 'stack' });
     body.append(h('div', { class: 'sheet-meta' },
-      h('span', { class: 'chip ' + (i.state === 'available' ? 'accent' : i.state === 'mine' ? 'accent solid' : ''), text: i.state === 'mine' ? 'Your day off' : i.state === 'available' ? 'Available' : i.state === 'full' ? i.fullLabel : i.state === 'blocked' ? 'Blocked' : 'Not available' }),
+      h('span', { class: 'chip ' + (i.state === 'available' ? 'accent' : i.state === 'mine' ? 'accent solid' : ''), text: i.state === 'mine' ? 'Your day off' : i.state === 'available' ? 'Available' : i.state === 'full' ? i.fullLabel : i.state === 'blocked' ? 'Closed for everyone' : 'Past' }),
       i.cap ? h('span', { class: 'muted', text: i.n + ' of ' + i.cap + ' taken' }) : null));
     if (i.cap) body.append(h('div', { class: 'd-bar big' }, h('i', { style: '--p:' + Math.min(1, i.n / i.cap) })));
     if (i.teams.length) body.append(h('div', { class: 'chips' }, i.teams.map(function (t) { return h('span', { class: 'tchip' + (t.n >= t.cap ? ' is-full' : ''), text: t.team + ' ' + t.n + ' / ' + t.cap }); })));
@@ -172,10 +153,12 @@
           return h('li', null, CS.avatar(nm, p.user_id), h('span', { text: nm + (S.me && p.user_id === S.me.id ? ' (you)' : '') }));
         })) : h('p', { class: 'muted', text: 'Names are hidden by your team lead.' })));
     } else if (i.state === 'available') body.append(h('p', { class: 'muted', text: 'Nobody has taken this day yet.' }));
+    if (i.state === 'available' && !wOpen0) body.append(h('p', { class: 'muted', text: 'Picking is not open for agents right now (' + (CS.windowInfo() ? CS.windowInfo().text : '') + ').' }));
     if (i.reason && i.state !== 'available') body.append(h('p', { class: 'muted', text: i.reason }));
 
     var actions = [{ label: 'Close', kind: 'ghost' }];
-    if (i.state === 'available') actions = [{ label: 'Not now', kind: 'ghost' }, { label: moving ? 'Move my day off here' : 'Take this day off', kind: 'primary', onClick: function () { doPick(day); } }];
+    var wOpen = CS.windowInfo() && CS.windowInfo().open;
+    if (i.state === 'available' && wOpen) actions = [{ label: 'Not now', kind: 'ghost' }, { label: moving ? 'Move my day off here' : 'Take this day off', kind: 'primary', onClick: function () { doPick(day); } }];
     else if (i.state === 'mine' && S.settings.allow_change && CS.windowInfo() && CS.windowInfo().open) actions = [{ label: 'Close', kind: 'ghost' }, { label: 'Cancel my day off', kind: 'danger', onClick: function () { doUnpick(); } }];
     var m;
     if (CS.isAdmin()) { // admins can change this date's capacity right from the sheet
@@ -185,7 +168,7 @@
     m = CS.modal({
       wide: CS.isAdmin(),
       title: i.state === 'available' ? (moving ? 'Move your day off to ' : 'Take ') + CS.fmtShort(day) + (moving ? '?' : ' as your day off?') : CS.fmtLong(day),
-      body: body, actions: actions, onClose: function () { var el = cells.find(function (x) { return x.day === day; }); if (el) el.el.focus(); }
+      body: body, actions: actions, onClose: function () { var el = g.cells.find(function (x) { return x.day === day; }); if (el) el.el.focus(); }
     });
   }
 
@@ -213,35 +196,50 @@
     if (await CS.confirm('Cancel your day off?', 'Your day off on ' + CS.fmtLong(CS.myPick().day) + ' will be released for others.', 'Cancel my day off', 'danger')) doUnpick();
   }
 
-  function refresh() { renderSummary(); updateCells(); }
+  function refresh() { renderBanner(); renderSummary(); updateCells(); }
 
   /* ---------- View ---------- */
+  function onSel(days) {
+    if (days.length) CS.selBar.show(days.length, { edit: function () { CS.bulkCapEditor(days, function () { sel.setMode(false); }); }, clear: function () { sel.clear(); } });
+    else CS.selBar.hide();
+  }
+
   function init() {
     root = $('#v-calendar');
     summaryEl = h('section', { class: 'card summary', 'aria-live': 'polite' });
+    bannerEl = h('div', { class: 'banner', role: 'status', hidden: true });
     wrapEl = h('section', { class: 'card cal', 'aria-label': 'Month calendar' });
-    var dow = h('div', { class: 'cal-dow', 'aria-hidden': 'true' }, CS.weekdayOrder().map(function (d) { return h('span', { text: CS.DAY_SHORT[d] }); }));
+    g = CS.makeGrid({ label: function (m) { return CS.monthTitle(m) + ' calendar'; }, cellInit: cellInit });
+    sel = CS.isAdmin() ? CS.makeSelection(g, { onChange: onSel, onMode: function () { if (CS.syncSelectToggle) CS.syncSelectToggle(); } }) : null;
     var legend = h('ul', { class: 'legend' },
-      [['available', 'Available'], ['mine', 'Your pick'], ['full', 'Full'], ['blocked', 'Blocked'], ['dim', 'Closed / past']].map(function (l) {
+      [['available', 'Available'], ['mine', 'Your pick'], ['full', 'Full'], ['blocked', 'Closed for everyone'], ['dim', 'Past']].map(function (l) {
         return h('li', null, h('span', { class: 'sw ' + l[0] }), l[1]);
       }), h('li', null, h('span', { class: 'sw today' }), 'Today'));
-    wrapEl.append(dow);
+    wrapEl.append(bannerEl, g.root);
     root.append(summaryEl, wrapEl, legend);
+    window.addEventListener('resize', CS.debounce(function () { if (g && avLimit() !== lastAv) { lastAv = avLimit(); updateCells(); } }, 150));
     wrapEl.addEventListener('click', function (e) {
-      var b = e.target.closest('.day'); if (!b || b.disabled) return;
-      var c = cells[+b.dataset.i]; if (!c || !c.inMonth || !c.info) return;
-      setRoving(+b.dataset.i);
-      if (CS.isAdmin() || c.info.state !== 'dim' || c.info.n) openDay(c.day);
+      if (sel && sel.on) return; // selection mode handles its own clicks
+      var b = e.target.closest('.day'); if (!b || b.disabled || b.dataset.i === undefined) return;
+      var c = g.cells[+b.dataset.i]; if (!c || !c.inMonth || !c.info) return;
+      g.setRoving(c.i);
+      if (c.info.lockMsg) { CS.toast(c.info.lockMsg, 'info'); return; }
+      if (c.info.act) openDay(c.day);
     });
-    wrapEl.addEventListener('keydown', onGridKey);
   }
 
   CS.registerView('calendar', {
     render: function (o) {
+      o = o || {};
       if (!root) init();
-      if (built !== S.month) buildGrid(o && o.monthChanged ? o.dir : 0);
-      refresh();
+      if (g.month !== S.month) { if (sel) sel.clear(); g.build(S.month, o.monthChanged ? o.dir : 0); }
+      else if (o.viewChanged && g.firstDone && g.el && !o.first) g.enter();
+      renderBanner(); renderSummary(); updateCells();
+      if (sel) sel.paint();
     },
-    reset: function () { built = null; firstDone = false; sumKey = ''; if (gridEl) { gridEl.remove(); gridEl = null; } }
+    canSelect: function () { return !!sel; },
+    isSelectMode: function () { return !!(sel && sel.on); },
+    setSelectMode: function (on) { if (sel) sel.setMode(on); },
+    reset: function () { if (sel) sel.setMode(false); if (g) g.reset(); root = null; g = null; sel = null; sumKey = ''; CS.clear($('#v-calendar')); }
   });
 })();
