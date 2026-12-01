@@ -24,28 +24,30 @@
   }
 
   /* =========================================================== Overview */
-  var ov = { sort: 'name', team: 'all', override: false };
+  var ov = { sort: 'name', team: 'all', override: false, elig: 'all' };
+  // Admins are never restricted; agents only when the month has a "who can pick" list that omits them.
+  function isElig(p) { return p.role === 'admin' || CS.eligible(p.id); }
 
   function teamNames() { return S.teams.map(function (t) { return t.name; }); }
   function overviewData() {
     var picks = new Map(S.picks.map(function (p) { return [p.user_id, p]; }));
     var all = S.profiles.filter(function (p) { return p.active && (p.role === 'agent' || picks.has(p.id)); });
-    return { picks: picks, all: all };
+    return { picks: picks, all: all, pool: all.filter(isElig) };
   }
   function exportText(d) {
     var tz = CS.tz(), lines = ['Days off — ' + CS.monthTitle(S.month), ''];
     var picked = d.all.filter(function (p) { return d.picks.has(p.id); }).sort(function (a, b) { return d.picks.get(a.id).day.localeCompare(d.picks.get(b.id).day) || a.full_name.localeCompare(b.full_name); });
     picked.forEach(function (p) { lines.push(p.full_name + ' — ' + CS.fmtShort(d.picks.get(p.id).day)); });
-    var np = d.all.filter(function (p) { return !d.picks.has(p.id); });
+    var np = d.pool.filter(function (p) { return !d.picks.has(p.id); });
     if (np.length) { lines.push('', 'Not picked yet:'); np.forEach(function (p) { lines.push(p.full_name); }); }
     return lines.join('\n');
   }
   function exportCsv(d) {
     var esc = function (v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var rows = [['Name', 'Email', 'Team', 'Day off', 'Picked at']];
+    var rows = [['Name', 'Email', 'Team', 'Day off', 'Picked at'].concat(CS.restricted() ? ['Eligible'] : [])];
     d.all.forEach(function (p) {
       var k = d.picks.get(p.id);
-      rows.push([p.full_name, p.email, p.team || '', k ? k.day : '', k ? k.created_at : '']);
+      rows.push([p.full_name, p.email, p.team || '', k ? k.day : '', k ? k.created_at : ''].concat(CS.restricted() ? [isElig(p) ? 'yes' : 'no'] : []));
     });
     CS.download('days-off-' + S.month.slice(0, 7) + '.csv', rows.map(function (r) { return r.map(esc).join(','); }).join('\n'), 'text/csv');
   }
@@ -53,17 +55,19 @@
   function renderOverview() {
     if (CS.isLoading()) { mount('overview', [skeleton(3), skeleton(7)]); return; }
     var tz = CS.tz(), d = overviewData(), days = CS.monthDays(S.month);
-    var pickedN = d.all.filter(function (p) { return d.picks.has(p.id); }).length, total = d.all.length;
-    var pending = d.all.filter(function (p) { return !d.picks.has(p.id); });
+    var pickedN = d.pool.filter(function (p) { return d.picks.has(p.id); }).length, total = d.pool.length;
+    var pending = d.pool.filter(function (p) { return !d.picks.has(p.id); });
+    var excluded = d.all.length - d.pool.length, restricted = CS.restricted();
 
     // counters
     var stats = h('div', { class: 'stats' },
       h('div', { class: 'card stat' }, h('p', { class: 'eyebrow', text: 'Picked' }),
         h('div', { class: 'stat-num' }, h('strong', { text: pickedN }), h('span', { class: 'muted', text: ' of ' + total })),
-        h('div', { class: 'd-bar big' }, h('i', { style: '--p:' + (total ? pickedN / total : 0) }))),
+        h('div', { class: 'd-bar big' }, h('i', { style: '--p:' + (total ? pickedN / total : 0) })),
+        restricted ? h('p', { class: 'muted small stat-note', text: 'Eligible agents only' + (excluded ? ' · ' + excluded + ' not eligible' : '') }) : null),
       h('div', { class: 'card stat wide' }, h('p', { class: 'eyebrow', text: pending.length ? 'Not picked yet (' + pending.length + ')' : 'All done' }),
         pending.length ? h('div', { class: 'chips' }, pending.map(function (p) { return h('span', { class: 'chip', text: p.full_name }); }))
-          : h('p', { class: 'muted', text: total ? 'Everyone has picked a day for ' + CS.monthName(S.month) + '.' : 'No active agents yet.' })));
+          : h('p', { class: 'muted', text: total ? (restricted ? 'Everyone on the list has' : 'Everyone has') + ' picked a day for ' + CS.monthName(S.month) + '.' : 'No active agents yet.' })));
 
     // toolbar
     var teams = teamNames(), hasNone = d.all.some(function (p) { return !p.team; });
@@ -72,6 +76,11 @@
       options: [{ value: 'all', label: 'All teams' }].concat(teams.map(function (t) { return { value: t, label: t }; }), hasNone ? [{ value: '__none', label: 'No team' }] : []),
       onChange: function (v) { ov.team = v; renderOverview(); }
     });
+    var eligSel = restricted ? CS.Select({
+      label: 'Filter by eligibility', value: ov.elig, class: 'w-elig',
+      options: [{ value: 'all', label: 'Everyone' }, { value: 'yes', label: 'Eligible' }, { value: 'no', label: 'Not eligible' }],
+      onChange: function (v) { ov.elig = v; renderOverview(); }
+    }) : null;
     var sortSel = CS.Select({
       label: 'Sort', value: ov.sort, class: 'w-sort',
       options: [{ value: 'name', label: 'Sort: Name' }, { value: 'date', label: 'Sort: Date' }],
@@ -79,12 +88,13 @@
     });
     var ovr = CS.Check({ label: 'Override cap', checked: ov.override, onChange: function (v) { ov.override = v; renderOverview(); } });
     ovr.el.title = 'When on, assigning a date ignores its capacity limit';
-    var toolbar = h('div', { class: 'toolbar' }, teamSel.el, sortSel.el, h('span', { class: 'grow' }), ovr.el,
+    var toolbar = h('div', { class: 'toolbar' }, teamSel.el, eligSel ? eligSel.el : null, sortSel.el, h('span', { class: 'grow' }), ovr.el,
       h('button', { type: 'button', class: 'btn ghost', on: { click: async function () { CS.toast((await CS.copyText(exportText(d))) ? 'Copied to clipboard.' : 'Could not copy.', 'success'); } } }, CS.icon('copy', 16), 'Copy as text'),
       h('button', { type: 'button', class: 'btn ghost', on: { click: function () { exportCsv(d); } } }, CS.icon('download', 16), 'Export CSV'));
 
     // rows
-    var list = d.all.filter(function (p) { return ov.team === 'all' || (ov.team === '__none' ? !p.team : p.team === ov.team); });
+    if (!restricted) ov.elig = 'all';
+    var list = d.all.filter(function (p) { return (ov.team === 'all' || (ov.team === '__none' ? !p.team : p.team === ov.team)) && (ov.elig === 'all' || (ov.elig === 'yes') === isElig(p)); });
     list.sort(function (a, b) {
       if (ov.sort === 'date') {
         var pa = d.picks.get(a.id), pb = d.picks.get(b.id);
@@ -115,12 +125,15 @@
       var clear = h('button', { type: 'button', class: 'btn ghost sm', text: 'Clear', disabled: !k, on: { click: async function (e) {
         await act(e.currentTarget, async function () { await S.api.unpick(S.month, { user: p.id }); await CS.loadMonth(); }, 'Cleared ' + p.full_name + '.');
       } } });
-      var row = h('div', { class: 'tr' },
+      var inel = !isElig(p);
+      var row = h('div', { class: 'tr' + (inel ? ' is-ineligible' : '') },
         h('span', { class: 'cell-person', 'data-label': 'Agent' }, CS.avatar(p.full_name, p.id), h('span', null, h('strong', { text: p.full_name }), p.role === 'admin' ? h('span', { class: 'chip accent xs', text: 'Admin' }) : null)),
         h('span', { class: 'muted', 'data-label': 'Team', text: p.team || '—' }),
         h('span', { 'data-label': 'Day off' }, sel.el),
         h('span', { class: 'muted small', 'data-label': 'Picked at', text: k ? CS.fmtStamp(k.created_at, tz) + (k.created_by && k.created_by !== k.user_id ? ' · by admin' : '') : '—' }),
-        h('span', { 'data-label': 'Status' }, h('span', { class: 'chip ' + (k ? 'ok' : 'warn'), text: k ? 'Picked' : 'Not picked' })),
+        h('span', { class: 'status-chips', 'data-label': 'Status' },
+          inel ? h('span', { class: 'chip not-elig', title: 'Not on the list for ' + CS.monthName(S.month) + '. You can still assign a date.', text: 'Not eligible' }) : null,
+          k || !inel ? h('span', { class: 'chip ' + (k ? 'ok' : 'warn'), text: k ? 'Picked' : 'Not picked' }) : null),
         h('span', { class: 'cell-actions' }, clear));
       table.appendChild(row);
     });
@@ -606,6 +619,155 @@
       });
     }
     editor();
+  };
+
+  /* =========================================================== Who can pick / View as agent */
+  // Active agents grouped by team (team order from Settings, "No team" last), each group sorted by name.
+  function groupAgents(list) {
+    var order = S.teams.map(function (t) { return t.name; }), groups = new Map();
+    list.forEach(function (p) { var k = p.team || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); });
+    var rank = function (k) { return k === '' ? 1e9 : order.indexOf(k) < 0 ? 1e8 : order.indexOf(k); };
+    return Array.from(groups.keys()).sort(function (a, b) { return rank(a) - rank(b) || a.localeCompare(b); }).map(function (k) {
+      return { team: k, label: k || 'No team', agents: groups.get(k).sort(function (a, b) { return (a.full_name || '').localeCompare(b.full_name || ''); }) };
+    });
+  }
+  function firstName(p) { return (p.full_name || p.email || '').split(' ')[0]; }
+  function matches(p, q) { return !q || ((p.full_name || '') + ' ' + (p.email || '') + ' ' + (p.team || '')).toLowerCase().includes(q.toLowerCase()); }
+  function searchBox(onInput) {
+    var s = h('input', { type: 'search', class: 'input who-search', placeholder: 'Search agents', 'aria-label': 'Search agents', autocomplete: 'off' });
+    s.addEventListener('input', function () { onInput(s.value.trim()); });
+    return s;
+  }
+
+  // Admin: choose which agents may pick a day off in the viewed month (no list = everyone).
+  CS.whoCanPick = function () {
+    if (CS.isLoading() || !CS.isRealAdmin()) return;
+    var month = S.month, mname = CS.monthName(month), agents = CS.activeAgents();
+    var pickOf = new Map(S.picks.map(function (p) { return [p.user_id, p]; }));
+    var everyone = !CS.restricted(), sel = new Set(S.monthAgents.filter(function (id) { return agents.some(function (a) { return a.id === id; }); }));
+    var q = '', rows = [], heads = [], saveBtn = null;
+
+    var sw = CS.Switch({ checked: everyone, label: 'Everyone can pick', onChange: function (on) { setEveryone(on); } });
+    var desc = h('p', { class: 'muted small' });
+    var top = h('div', { class: 'who-switch' }, sw.el, h('div', { class: 'grow', on: { click: function () { sw.set(!sw.get()); setEveryone(sw.get()); } } }, h('strong', { text: 'Everyone can pick' }), desc));
+    var count = h('span', { class: 'muted small who-count', 'aria-live': 'polite' });
+    var copyBtn = h('button', { type: 'button', class: 'btn ghost sm', on: { click: function (e) { copyPrev(e.currentTarget); } } }, CS.icon('copy', 14), 'Copy from previous month');
+    var allBtn = h('button', { type: 'button', class: 'btn ghost sm', text: 'Select all', on: { click: function () { visible().forEach(function (p) { sel.add(p.id); }); sync(); } } });
+    var noneBtn = h('button', { type: 'button', class: 'btn ghost sm', text: 'None', on: { click: function () { visible().forEach(function (p) { sel.delete(p.id); }); sync(); } } });
+    var search = searchBox(function (v) { q = v; drawList(); });
+    var tools = h('div', { class: 'who-tools' }, search, allBtn, noneBtn);
+    var meta = h('div', { class: 'who-meta' }, count, h('span', { class: 'grow' }), copyBtn);
+    var list = h('div', { class: 'who-list', role: 'group', 'aria-label': 'Agents who can pick' });
+    var warn = h('div', { class: 'who-warn', role: 'status', hidden: true });
+    var panel = h('div', { class: 'who-panel' }, tools, meta, list, warn);
+    var body = h('div', { class: 'who-body' }, top, panel);
+
+    function visible() { return agents.filter(function (p) { return matches(p, q); }); }
+    function setEveryone(on) {
+      everyone = on;
+      if (!on && !sel.size) agents.forEach(function (p) { sel.add(p.id); }); // start from "all" and let the lead remove people
+      sync();
+      if (!on) search.focus();
+    }
+    function personRow(p) {
+      var c = CS.Check({ label: p.full_name || p.email, checked: sel.has(p.id), onChange: function (on) { if (on) sel.add(p.id); else sel.delete(p.id); sync(); } });
+      c.el.insertBefore(CS.avatar(p.full_name || p.email, p.id, 'sm'), c.el.querySelector('.check-label'));
+      var k = pickOf.get(p.id);
+      var row = h('div', { class: 'who-row' }, c.el, h('span', { class: 'who-pick' + (k ? ' has' : ''), text: k ? CS.fmtShort(k.day) : 'No pick yet' }));
+      rows.push({ p: p, c: c });
+      return row;
+    }
+    function drawList() {
+      CS.clear(list); rows = []; heads = [];
+      var groups = groupAgents(visible());
+      if (!groups.length) list.appendChild(h('p', { class: 'muted who-none', text: 'No agents match your search.' }));
+      groups.forEach(function (g) {
+        var hc = CS.Check({ label: g.label, onChange: function (on) { g.agents.forEach(function (p) { if (on) sel.add(p.id); else sel.delete(p.id); }); sync(); } });
+        hc.el.classList.add('who-team-check');
+        var cnt = h('span', { class: 'muted small', 'aria-hidden': 'true' });
+        heads.push({ g: g, c: hc, cnt: cnt });
+        list.appendChild(h('div', { class: 'who-team' }, h('div', { class: 'who-head' }, hc.el, cnt), g.agents.map(personRow)));
+      });
+      sync();
+    }
+    function sync() {
+      panel.hidden = everyone;
+      desc.textContent = everyone ? 'Every active agent can pick a day off for ' + mname + '.' : 'Only the agents ticked below can pick a day off for ' + mname + '.';
+      rows.forEach(function (r) { r.c.set(sel.has(r.p.id)); });
+      heads.forEach(function (x) {
+        var n = x.g.agents.filter(function (p) { return sel.has(p.id); }).length;
+        x.c.input.checked = n === x.g.agents.length; x.c.input.indeterminate = n > 0 && n < x.g.agents.length;
+        x.cnt.textContent = n + ' of ' + x.g.agents.length;
+      });
+      var total = agents.filter(function (p) { return sel.has(p.id); }).length;
+      count.textContent = total + ' of ' + agents.length + ' selected';
+      // Warn (not block) about deselected agents who already picked: their pick stays.
+      var left = everyone ? [] : agents.filter(function (p) { return !sel.has(p.id) && pickOf.has(p.id); });
+      CS.clear(warn); warn.hidden = !left.length;
+      if (left.length) {
+        warn.append(CS.icon('info', 16), h('div', null, left.slice(0, 3).map(function (p) {
+          return h('p', { text: firstName(p) + ' already picked ' + CS.fmtShort(pickOf.get(p.id).day) + ' — their pick stays unless you clear it in Overview.' });
+        }), left.length > 3 ? h('p', { text: 'and ' + (left.length - 3) + ' more with picks that will stay.' }) : null));
+      }
+      if (saveBtn) saveBtn.disabled = !everyone && total === 0;
+    }
+    async function copyPrev(btn) {
+      var pm = CS.addMonths(month, -1), pn = CS.monthName(pm);
+      await CS.busy(btn, async function () {
+        try {
+          var ids = await S.api.getMonthAgents(pm);
+          if (!ids.length) { everyone = true; sw.set(true); sync(); CS.toast(pn + ' was open to everyone, so everyone can pick.', 'info'); return; }
+          sel = new Set(ids.filter(function (id) { return agents.some(function (a) { return a.id === id; }); }));
+          everyone = false; sw.set(false); sync();
+          CS.toast('Copied ' + sel.size + ' agent' + (sel.size === 1 ? '' : 's') + ' from ' + pn + '. Save to apply.', 'info');
+        } catch (e) { CS.toast(e.message, 'error'); }
+      });
+    }
+
+    var m = CS.modal({
+      wide: true, title: 'Who can pick · ' + mname, body: body,
+      actions: [{ label: 'Cancel', kind: 'ghost' }, { label: 'Save', kind: 'primary', id: 'who-save', onClick: async function () {
+        if (!everyone && !agents.some(function (p) { return sel.has(p.id); })) { CS.toast('Tick at least one agent, or turn on Everyone can pick.', 'error'); return false; }
+        var ids = everyone ? [] : agents.filter(function (p) { return sel.has(p.id); }).map(function (p) { return p.id; });
+        try { await S.api.setMonthAgents(month, ids); } catch (e) { CS.toast(e.message, 'error'); return false; }
+        if (S.month === month) { S.monthAgents = ids; CS.render(); CS.loadMonth(); }
+        CS.toast(everyone ? mname + ' is open to everyone.' : ids.length + ' of ' + agents.length + ' agents can pick in ' + mname + '.', 'success');
+      } }]
+    });
+    saveBtn = m.el.querySelector('[data-id="who-save"]');
+    drawList();
+  };
+
+  // Admin: choose an agent (or a generic one) to preview the app as. cfg.onPick(profile | null).
+  CS.pickAgent = function (cfg) {
+    var q = '', list = h('div', { class: 'who-list pick-list' });
+    var m;
+    function choose(p) { m.close(); cfg.onPick(p); }
+    function agentBtn(p) {
+      var k = S.picks.find(function (x) { return x.user_id === p.id; }), inel = !CS.eligible(p.id);
+      return h('button', { type: 'button', class: 'pick-row' + (cfg.current === p.id ? ' is-current' : ''), on: { click: function () { choose(p); } } },
+        CS.avatar(p.full_name || p.email, p.id, 'sm'), h('span', { class: 'pick-name', text: p.full_name || p.email }),
+        inel ? h('span', { class: 'chip xs not-elig', text: 'Not eligible' }) : null,
+        h('span', { class: 'who-pick' + (k ? ' has' : ''), text: k ? CS.fmtShort(k.day) : 'No pick' }));
+    }
+    function draw() {
+      CS.clear(list);
+      if (!q) {
+        list.appendChild(h('button', { type: 'button', class: 'pick-row generic' + (cfg.current === '__preview__' ? ' is-current' : ''), on: { click: function () { choose(null); } } },
+          h('span', { class: 'av sm generic-av' }, CS.icon('users', 14)), h('span', { class: 'pick-name', text: 'A generic agent (no team)' }), h('span', { class: 'who-pick', text: 'No team caps' })));
+      }
+      var groups = groupAgents(CS.activeAgents().filter(function (p) { return matches(p, q); }));
+      if (!groups.length) list.appendChild(h('p', { class: 'muted who-none', text: 'No agents match your search.' }));
+      groups.forEach(function (g) { list.appendChild(h('div', { class: 'who-team' }, h('div', { class: 'who-head' }, h('strong', { class: 'who-team-name', text: g.label }), h('span', { class: 'muted small', text: String(g.agents.length) })), g.agents.map(agentBtn))); });
+    }
+    var search = searchBox(function (v) { q = v; draw(); });
+    m = CS.modal({
+      wide: true, title: 'View as agent',
+      body: h('div', { class: 'who-body' }, h('p', { class: 'muted', text: 'See the app exactly as an agent does. It is read-only: nothing you do in preview changes any data.' }), search, list),
+      actions: [{ label: 'Cancel', kind: 'ghost' }]
+    });
+    draw();
+    search.focus();
   };
 
   CS.registerView('overview', { render: renderOverview });

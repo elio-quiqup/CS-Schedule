@@ -57,9 +57,20 @@
           q(sb.from('picks').select('*').eq('month', month)),
           q(sb.from('day_caps').select('*').gte('day', month).lte('day', lastDay(month))),
           q(sb.from('month_windows').select('*').eq('month', month).maybeSingle()),
-          this.getMonthStatus(month)
+          this.getMonthStatus(month),
+          this.getMonthAgents(month)
         ]);
-        return { picks: res[0] || [], dayCaps: res[1] || [], windowRow: res[2], status: res[3] };
+        return { picks: res[0] || [], dayCaps: res[1] || [], windowRow: res[2], status: res[3], monthAgents: res[4] };
+      },
+      // Who may pick in a month: user ids listed in month_agents. An empty list means everyone.
+      async getMonthAgents(month) {
+        var rows = await q(sb.from('month_agents').select('user_id').eq('month', month));
+        return (rows || []).map(function (r) { return r.user_id; });
+      },
+      // Replace the month's list (delete all, then insert). An empty list = Everyone.
+      async setMonthAgents(month, ids) {
+        await q(sb.from('month_agents').delete().eq('month', month));
+        if (ids.length) await q(sb.from('month_agents').insert(ids.map(function (id) { return { month: month, user_id: id }; })));
       },
       async getMonthStatus(month) {
         var d = await q(sb.rpc('month_status', { p_month: month }));
@@ -99,7 +110,7 @@
 
       subscribe(cb) {
         var ch = sb.channel('days-off');
-        ['picks', 'day_caps', 'settings', 'month_windows', 'teams', 'team_default_caps', 'profiles'].forEach(function (t) {
+        ['picks', 'day_caps', 'settings', 'month_windows', 'teams', 'team_default_caps', 'profiles', 'month_agents'].forEach(function (t) {
           ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, cb);
         });
         ch.subscribe();

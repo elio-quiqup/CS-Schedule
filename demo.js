@@ -14,11 +14,13 @@
     });
     if (asAgent) profiles.push({ id: 'adm', full_name: 'Alex Morgan', email: 'alex@example.com', role: 'admin', team: null, active: true, created_at: '2026-01-01T08:00:00Z' });
 
-    var settings = { id: 1, default_caps: { 0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 1 }, open_days_before: 7, close_day_of_month: 1, allow_change: true, show_names: true, timezone: 'Asia/Beirut', updated_at: new Date().toISOString() };
+    var settings = { id: 1, default_caps: { 0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 1 }, open_days_before: params.get('open') === '1' ? 40 : 7, close_day_of_month: 1, allow_change: true, show_names: true, timezone: 'Asia/Beirut', updated_at: new Date().toISOString() };
     var teams = [{ name: 'ECS', position: 0 }, { name: 'CCS', position: 1 }];
     // per-team weekday caps (no entry = no limit): CCS max 1 per day, ECS max 2 on Mon-Fri
     var teamCaps = [];
     [1, 2, 3, 4, 5].forEach(function (w) { teamCaps.push({ team: 'CCS', dow: w, max_off: 1 }); teamCaps.push({ team: 'ECS', dow: w, max_off: 2 }); });
+    // month_agents: month -> user ids allowed to pick (no entry / empty = everyone). Jan 2027 is a restricted list (u0-u8 only).
+    var monthAgents = { '2027-01-01': ['u0', 'u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7', 'u8'] };
     var dayCaps = {}, windows = {}, picks = [], seeded = {}, signedIn = true, authCb = null, seq = 1;
 
     // Seed deterministic picks for a month the first time it is requested.
@@ -96,14 +98,18 @@
           picks: picks.filter(function (k) { return k.month === month; }).map(function (k) { return Object.assign({}, k); }),
           dayCaps: Object.keys(dayCaps).filter(function (k) { return CS.monthOf(k.split('|')[0]) === month; }).map(function (k) { return dayCaps[k]; }),
           windowRow: windows[month] ? Object.assign({ month: month }, windows[month]) : null,
-          status: status(month)
+          status: status(month),
+          monthAgents: (monthAgents[month] || []).slice()
         });
       },
+      getMonthAgents: function (month) { return wait((monthAgents[month] || []).slice()); },
+      setMonthAgents: function (month, ids) { if (ids.length) monthAgents[month] = ids.slice(); else delete monthAgents[month]; return wait(); },
       getMonthStatus: function (month) { return wait(status(month)); },
       pickDay: function (day, o) {
         o = o || {}; var uid = o.user || 'me', month = CS.monthOf(day), st = status(month), admin = !!o.user;
         var existing = picks.find(function (k) { return k.user_id === uid && k.month === month; });
         if (!(admin && o.force)) {
+          if (!admin && (monthAgents[month] || []).length && monthAgents[month].indexOf(uid) < 0) return fail('You are not on the list to pick a day off this month. Ask your team lead.');
           if (!st.is_open && !admin) return fail('Picking for this month is closed.');
           if (capFor(day) === 0) return fail('That date is blocked. Please pick another one.');
           if (picks.filter(function (k) { return k.day === day && k.user_id !== uid; }).length >= capFor(day)) return fail('That date is full. Please pick another one.');

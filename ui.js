@@ -213,7 +213,7 @@
       h('div', { class: 'modal-head' }, h('h2', { id: titleId, text: cfg.title }), closeBtn), body, (cfg.actions && cfg.actions.length) ? footer : null);
     dlg.setAttribute('aria-labelledby', titleId);
     (cfg.actions || []).forEach(function (a) {
-      var b = h('button', { type: 'button', class: 'btn ' + (a.kind || 'ghost'), text: a.label });
+      var b = h('button', { type: 'button', class: 'btn ' + (a.kind || 'ghost'), text: a.label, disabled: !!a.disabled, title: a.title || null });
       b.addEventListener('click', function () {
         CS.busy(b, async function () {
           var keep = a.onClick ? await a.onClick(b) : undefined;

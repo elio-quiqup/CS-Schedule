@@ -20,6 +20,7 @@
     else state = 'available';
     if (!admin && state === 'available') {
       if (!w) lockMsg = 'Loading';
+      else if (!CS.eligible(S.me.id)) lockMsg = "You're not on the list to pick a day off for " + CS.monthName(S.month) + '. Ask your team lead.';
       else if (!w.open) lockMsg = w.kind === 'soon' ? w.text : w.kind === 'locked' ? 'Picking is locked' : 'Picking is closed';
       else if (my && !(S.settings && S.settings.allow_change)) lockMsg = 'Your pick is locked in. Ask your team lead to change it.';
     }
@@ -47,6 +48,7 @@
     var loading = CS.isLoading(), today = CS.today(), w = loading ? null : CS.windowInfo(), my = loading ? null : CS.myPick();
     var names = CS.canSeeNames(), avMax = avLimit();
     g.el.classList.toggle('is-loading', loading);
+    wrapEl.classList.toggle('not-eligible', !loading && !CS.isAdmin() && !CS.eligible(S.me.id));
     g.cells.forEach(function (c) {
       if (!c.inMonth) return;
       var el = c.el, base = (c.day === today ? ' is-today' : '') + (el.classList.contains('is-selected') ? ' is-selected' : '');
@@ -99,7 +101,7 @@
   var sumKey = '';
   function renderSummary() {
     var my0 = CS.myPick(), w0 = CS.windowInfo();
-    var key = [CS.isLoading(), S.month, my0 && my0.day, w0 && w0.text, S.settings && S.settings.allow_change].join('|');
+    var key = [CS.isLoading(), S.month, my0 && my0.day, w0 && w0.text, S.settings && S.settings.allow_change, S.me && S.me.id, CS.eligible(S.me.id), !!S.preview].join('|');
     if (key === sumKey) return; // only rebuild (and replay the pop) when something visible changed
     sumKey = key;
     CS.clear(summaryEl);
@@ -108,7 +110,8 @@
       summaryEl.append(h('div', { class: 'skel tile-skel' }), h('div', { class: 'grow' }, h('div', { class: 'skel line' }), h('div', { class: 'skel line short' })));
       return;
     }
-    var my = CS.myPick(), w = CS.windowInfo(), canEdit = !!(w && w.open && S.settings.allow_change);
+    var my = CS.myPick(), w = CS.windowInfo(), listed = CS.eligible(S.me.id), pv = !!S.preview, canEdit = !!(w && w.open && S.settings.allow_change && listed);
+    summaryEl.classList.toggle('is-info', !my && !listed);
     var tile, title, sub, actions = null;
     if (my) {
       var p = CS.parse(my.day);
@@ -116,8 +119,12 @@
       title = CS.fmtLong(my.day);
       sub = canEdit ? 'Your day off for ' + mname + '. You can still change it while picking is open.' : (w && w.open ? 'Your pick is locked in. Ask your team lead if you need to change it.' : 'Your day off for ' + mname + '.');
       if (canEdit) actions = h('div', { class: 'row gap' },
-        h('button', { type: 'button', class: 'btn ghost', text: 'Change', on: { click: nudge } }),
-        h('button', { type: 'button', class: 'btn ghost danger-text', text: 'Cancel', on: { click: cancelMine } }));
+        h('button', { type: 'button', class: 'btn ghost', text: 'Change', disabled: pv, title: pv ? 'Preview is read-only' : null, on: { click: nudge } }),
+        h('button', { type: 'button', class: 'btn ghost danger-text', text: 'Cancel', disabled: pv, title: pv ? 'Preview is read-only' : null, on: { click: cancelMine } }));
+    } else if (!listed) {
+      tile = h('div', { class: 'date-tile empty info', 'aria-hidden': 'true' }, CS.icon('info', 26));
+      title = "You're not on the list to pick a day off for " + mname;
+      sub = 'Your team lead chooses who can pick each month. Ask them if you think this is a mistake.';
     } else {
       tile = h('div', { class: 'date-tile empty', 'aria-hidden': 'true' }, CS.icon('cal', 26));
       if (w && w.open) { title = 'Pick 1 day off for ' + mname; sub = 'Choose any open date below' + (S.status.closes_at ? '. Picking closes ' + CS.fmtDayInTz(S.status.closes_at, CS.tz()) + '.' : '.'); }
@@ -158,8 +165,9 @@
 
     var actions = [{ label: 'Close', kind: 'ghost' }];
     var wOpen = CS.windowInfo() && CS.windowInfo().open;
-    if (i.state === 'available' && wOpen) actions = [{ label: 'Not now', kind: 'ghost' }, { label: moving ? 'Move my day off here' : 'Take this day off', kind: 'primary', onClick: function () { doPick(day); } }];
-    else if (i.state === 'mine' && S.settings.allow_change && CS.windowInfo() && CS.windowInfo().open) actions = [{ label: 'Close', kind: 'ghost' }, { label: 'Cancel my day off', kind: 'danger', onClick: function () { doUnpick(); } }];
+    var pvLabel = S.preview ? "Preview — you're viewing as " + (S.preview.generic ? 'a generic agent' : (S.me.full_name || '').split(' ')[0]) : null;
+    if (i.state === 'available' && wOpen) actions = [{ label: 'Not now', kind: 'ghost' }, { label: pvLabel || (moving ? 'Move my day off here' : 'Take this day off'), kind: 'primary', disabled: !!pvLabel, onClick: function () { doPick(day); } }];
+    else if (i.state === 'mine' && S.settings.allow_change && CS.windowInfo() && CS.windowInfo().open) actions = [{ label: 'Close', kind: 'ghost' }, { label: pvLabel || 'Cancel my day off', kind: 'danger', disabled: !!pvLabel, onClick: function () { doUnpick(); } }];
     var m;
     if (CS.isAdmin()) { // admins can change this date's capacity right from the sheet
       var ed = CS.capEditor(day, { inlineSave: true, onSaved: function () { m.close(); } });
@@ -174,6 +182,7 @@
 
   /* ---------- Mutations (optimistic with rollback) ---------- */
   async function doPick(day) {
+    if (S.preview) return CS.toast('Preview only. Nothing was changed.', 'info');
     var prev = S.picks, month = S.month;
     S.picks = prev.filter(function (p) { return p.user_id !== S.me.id; }).concat({ id: 'tmp', user_id: S.me.id, month: month, day: day, created_at: new Date().toISOString() });
     CS.reindex(); popDay = day; refresh();
@@ -186,6 +195,7 @@
     CS.loadMonth();
   }
   async function doUnpick() {
+    if (S.preview) return CS.toast('Preview only. Nothing was changed.', 'info');
     var prev = S.picks, month = S.month;
     S.picks = prev.filter(function (p) { return p.user_id !== S.me.id; }); CS.reindex(); refresh();
     try { await S.api.unpick(month); CS.toast('Your day off was cancelled.', 'success'); }

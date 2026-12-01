@@ -8,7 +8,7 @@
   // Shared app state (populated by app.js; declared here so every module sees the same object).
   CS.state = {
     api: null, me: null, settings: null, profiles: [], profMap: new Map(), teams: [], teamCaps: new Map(),
-    month: null, dataMonth: null, picks: [], byDay: new Map(), dayCaps: new Map(), monthRow: null, status: null,
+    month: null, dataMonth: null, monthAgents: [], realMe: null, preview: null, picks: [], byDay: new Map(), dayCaps: new Map(), monthRow: null, status: null,
     view: 'calendar', tok: 0, unsub: null, ready: false
   };
 
@@ -72,6 +72,8 @@
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
     ban: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8v.2"/>',
     mail: '<rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M4 8l8 5.5L20 8"/>'
   };
   CS.icon = function (name, size) {

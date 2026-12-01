@@ -12,6 +12,16 @@
 
   /* ---------- Model helpers shared by all views ---------- */
   CS.isAdmin = function () { return !!(S.me && S.me.role === 'admin'); };
+  // The signed-in admin, even while previewing as an agent (S.me is swapped during a preview).
+  CS.isRealAdmin = function () { var m = S.realMe || S.me; return !!(m && m.role === 'admin'); };
+  // Who may submit in the viewed month: no rows in month_agents = everyone, otherwise only the listed agents.
+  CS.restricted = function () { return S.monthAgents.length > 0; };
+  CS.eligible = function (userId) { // admins are never restricted
+    if (!S.monthAgents.length || S.monthAgents.indexOf(userId) >= 0) return true;
+    var p = S.profMap.get(userId) || (S.me && S.me.id === userId ? S.me : null);
+    return !!(p && p.role === 'admin');
+  };
+  CS.activeAgents = function () { return S.profiles.filter(function (p) { return p.active && p.role === 'agent'; }); };
   CS.tz = function () { return (S.settings && S.settings.timezone) || 'Asia/Beirut'; };
   CS.today = function () { return CS.todayIn(CS.tz()); };
   CS.canSeeNames = function () { return CS.isAdmin() || !!(S.settings && S.settings.show_names); };
@@ -56,7 +66,7 @@
       var d = await S.api.getMonth(m);
       if (tok !== S.tok) return;
       S.picks = d.picks; S.dayCaps = new Map(d.dayCaps.map(function (r) { return [r.day + '|' + (r.team || ''), r]; }));
-      S.monthRow = d.windowRow; S.status = d.status; S.dataMonth = m;
+      S.monthRow = d.windowRow; S.status = d.status; S.monthAgents = d.monthAgents || []; S.dataMonth = m;
       CS.reindex();
     } catch (e) { if (tok === S.tok) CS.toast(e.message, 'error'); }
     CS.render();
@@ -74,6 +84,7 @@
     if (r[3]) {
       S.profiles = r[3]; S.profMap = new Map(S.profiles.map(function (x) { return [x.id, x]; }));
       if (S.me && S.profMap.get(S.me.id)) S.me = S.profMap.get(S.me.id);
+      if (S.realMe && S.profMap.get(S.realMe.id)) S.realMe = S.profMap.get(S.realMe.id);
     }
   };
   CS.reloadAll = async function () { await CS.loadMeta(); await CS.loadMonth(); };
@@ -115,6 +126,19 @@
       pillEl.textContent = '';
       pillEl.append(CS.icon(w.kind === 'locked' ? 'lock' : w.kind === 'open' ? 'check' : 'cal', 14), h('span', { text: w.text }));
     } else if (!pillEl.firstChild) pillEl.textContent = 'Loading';
+    // admin-only header controls
+    var adminHere = CS.isRealAdmin() && !S.preview;
+    $('#preview-btn').hidden = !adminHere;
+    var wb = $('#who-btn'), showWho = adminHere && S.view === 'calendar';
+    wb.hidden = !showWho;
+    if (showWho) {
+      var loading = CS.isLoading(), nAgents = CS.activeAgents().length;
+      var elig = S.monthAgents.filter(function (id) { var p = S.profMap.get(id); return p && p.active && p.role === 'agent'; }).length;
+      var wt = 'Who can pick' + (loading ? '' : ' · ' + (CS.restricted() ? elig + ' of ' + nAgents : 'Everyone'));
+      if (wb.dataset.t !== wt) { wb.dataset.t = wt; CS.clear(wb); wb.append(CS.icon('users', 16), h('span', { text: wt })); }
+      wb.disabled = loading;
+      wb.classList.toggle('is-limited', !loading && CS.restricted());
+    }
     // tabs + views
     document.querySelectorAll('#tabs .tab').forEach(function (b) {
       var on = b.dataset.view === S.view; b.classList.toggle('is-active', on); b.setAttribute('aria-current', on ? 'page' : 'false');
@@ -135,15 +159,16 @@
   }
 
   function openAccountMenu() {
-    var btn = $('#account-btn'), pop;
+    var btn = $('#account-btn'), pop, who = S.realMe || S.me;
     var item = function (icon, text, fn) {
       return h('button', { type: 'button', class: 'menu-item', role: 'menuitem', on: { click: function () { pop.close(); fn(); } } }, CS.icon(icon, 16), h('span', { class: 'mi-label', text: text }));
     };
     var menu = h('div', { class: 'menu account-menu', role: 'menu' },
-      h('div', { class: 'acc-head' }, CS.avatar(S.me.full_name || S.me.email, S.me.id, 'lg'),
-        h('div', null, h('strong', { text: S.me.full_name || S.me.email }), h('div', { class: 'muted small', text: S.me.email }),
-          h('span', { class: 'chip ' + (CS.isAdmin() ? 'accent' : ''), text: CS.isAdmin() ? 'Admin' : 'Agent' }))),
+      h('div', { class: 'acc-head' }, CS.avatar(who.full_name || who.email, who.id, 'lg'),
+        h('div', null, h('strong', { text: who.full_name || who.email }), h('div', { class: 'muted small', text: who.email }),
+          h('span', { class: 'chip ' + (who.role === 'admin' ? 'accent' : ''), text: who.role === 'admin' ? 'Admin' : 'Agent' }))),
       h('div', { class: 'menu-sep' }),
+      S.preview ? item('x', 'Exit preview', CS.exitPreview) : CS.isRealAdmin() ? item('eye', 'View as agent…', CS.openAgentPicker) : null,
       item('key', 'Change password', changePassword),
       item(CSTheme.current() === 'dark' ? 'sun' : 'moon', CSTheme.current() === 'dark' ? 'Light theme' : 'Dark theme', toggleTheme),
       item('logout', 'Sign out', CS.signOut));
@@ -155,6 +180,50 @@
     b.appendChild(CS.icon(CSTheme.current() === 'dark' ? 'sun' : 'moon', 18));
     b.setAttribute('aria-label', CSTheme.current() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
   }
+
+  /* ---------- View as agent (read-only preview for admins) ---------- */
+  CS.openAgentPicker = function () {
+    CS.pickAgent({ current: S.preview && !S.preview.generic ? S.me.id : S.preview ? '__preview__' : null, onPick: function (prof) { CS.startPreview(prof); } });
+  };
+  function syncPreviewBar() {
+    var bar = $('#preview-bar'), on = !!S.preview;
+    document.body.classList.toggle('previewing', on);
+    bar.hidden = !on; CS.clear(bar);
+    if (!on) return;
+    var generic = S.preview.generic, nm = generic ? 'a generic agent' : (S.me.full_name || S.me.email);
+    var tm = generic ? ' (no team)' : S.me.team ? ' (' + S.me.team + ')' : ' (no team)';
+    bar.append(
+      h('span', { class: 'pv-ico' }, CS.icon('eye', 16)),
+      h('span', { class: 'pv-text', 'aria-live': 'polite' }, 'Viewing as ', h('strong', { text: nm }), tm, ' · read-only preview'),
+      h('span', { class: 'pv-actions' },
+        h('button', { type: 'button', class: 'btn sm pv-btn', text: 'Switch agent', on: { click: CS.openAgentPicker } }),
+        h('button', { type: 'button', class: 'btn sm pv-btn solid', title: 'Exit preview (Esc)', on: { click: CS.exitPreview } }, 'Exit preview')));
+  }
+  // prof = an agent profile, or null for a generic agent with no team.
+  CS.startPreview = function (prof) {
+    if (!CS.isRealAdmin()) return;
+    if (!S.preview) { S.realMe = S.me; S.back = { view: S.view, scroll: window.scrollY }; }
+    S.me = prof || { id: '__preview__', full_name: 'Agent', email: '', role: 'agent', team: null, active: true };
+    S.preview = { generic: !prof };
+    S.view = 'calendar';
+    CS.selBar.hide();
+    CS.views.calendar.reset();
+    buildTabs(); syncPreviewBar();
+    history.replaceState(null, '', '#calendar');
+    window.scrollTo(0, 0);
+    CS.render({ viewChanged: true });
+  };
+  CS.exitPreview = function () {
+    if (!S.preview) return;
+    var back = S.back || { view: 'calendar', scroll: 0 };
+    S.me = S.realMe; S.realMe = null; S.preview = null; S.back = null;
+    CS.views.calendar.reset();
+    S.view = back.view;
+    buildTabs(); syncPreviewBar();
+    history.replaceState(null, '', '#' + S.view);
+    CS.render({ viewChanged: true });
+    requestAnimationFrame(function () { window.scrollTo(0, back.scroll); });
+  };
 
   function changePassword() {
     var p1 = h('input', { type: 'password', class: 'input', autocomplete: 'new-password', minlength: 8 });
@@ -262,7 +331,8 @@
 
   function exitApp(message) {
     if (S.unsub) { S.unsub(); S.unsub = null; }
-    S.me = null; S.ready = false; S.picks = []; S.byDay = new Map();
+    S.me = null; S.realMe = null; S.preview = null; S.back = null; S.monthAgents = []; S.ready = false; S.picks = []; S.byDay = new Map();
+    document.body.classList.remove('previewing'); $('#preview-bar').hidden = true;
     Object.keys(CS.views).forEach(function (k) { if (CS.views[k].reset) CS.views[k].reset(); });
     CS.selBar.hide();
     history.replaceState(null, '', location.pathname + location.search);
@@ -285,6 +355,12 @@
     $('#month-next').addEventListener('click', function () { CS.setMonth(CS.addMonths(S.month, 1), 1); });
     $('#theme-btn').addEventListener('click', toggleTheme);
     $('#account-btn').addEventListener('click', openAccountMenu);
+    $('#who-btn').addEventListener('click', function () { CS.whoCanPick(); });
+    var pb = $('#preview-btn'); pb.appendChild(CS.icon('eye', 18)); pb.addEventListener('click', CS.openAgentPicker);
+    document.addEventListener('keydown', function (e) { // Esc leaves the preview unless a dialog or menu is open (those handle Esc themselves)
+      if (e.key !== 'Escape' || !S.preview || e.defaultPrevented || $('#modal').open || document.querySelector('.popover')) return;
+      CS.exitPreview();
+    });
     syncThemeBtn();
     window.addEventListener('hashchange', function () { if (S.me) CS.go(location.hash.slice(1)); });
 
